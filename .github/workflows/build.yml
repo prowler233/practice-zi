@@ -6,6 +6,8 @@ on:
 jobs:
   apk:
     runs-on: ubuntu-24.04
+    env:
+      YIBI_KEYSTORE_PATH: ${{ runner.temp }}/yibi-debug.keystore
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -26,13 +28,13 @@ jobs:
         run: |
           if [[ -z "$YIBI_DEBUG_KEYSTORE_BASE64" ]]; then
             echo "::warning::Fixed signing key is not configured. This APK uses a temporary key and cannot be relied on for future in-place updates."
+            keytool -genkeypair -noprompt -keystore "$YIBI_KEYSTORE_PATH" -storetype JKS -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             echo "mode=temporary" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          mkdir -p "$HOME/.android"
-          printf '%s' "$YIBI_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
-          chmod 600 "$HOME/.android/debug.keystore"
-          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey > /dev/null
+          printf '%s' "$YIBI_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$YIBI_KEYSTORE_PATH"
+          chmod 600 "$YIBI_KEYSTORE_PATH"
+          keytool -list -keystore "$YIBI_KEYSTORE_PATH" -storepass android -alias androiddebugkey > /dev/null
           echo "mode=fixed" >> "$GITHUB_OUTPUT"
       - name: Fetch open source practice font
         run: |
@@ -47,7 +49,7 @@ jobs:
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/app-debug.apk.signing.txt
           cat app/build/outputs/apk/debug/app-debug.apk.signing.txt
-          keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -file "$RUNNER_TEMP/yibi-signer.der"
+          keytool -exportcert -keystore "$YIBI_KEYSTORE_PATH" -storepass android -alias androiddebugkey -file "$RUNNER_TEMP/yibi-signer.der"
           expected=$(sha256sum "$RUNNER_TEMP/yibi-signer.der" | cut -d ' ' -f 1)
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' app/build/outputs/apk/debug/app-debug.apk.signing.txt)
           test "$expected" = "$actual"

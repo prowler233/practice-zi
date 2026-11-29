@@ -3,5 +3,16 @@ android {
     namespace 'com.yibi.practice'
     compileSdk 35
     defaultConfig { applicationId 'com.yibi.practice'; minSdk 26; targetSdk 34; versionCode Integer.parseInt(System.getenv('YIBI_VERSION_CODE') ?: '1'); versionName (System.getenv('YIBI_VERSION_NAME') ?: '1.0') }
+    signingConfigs {
+        debug {
+            def keyPath = System.getenv('YIBI_KEYSTORE_PATH')
+            if (keyPath) {
+                storeFile file(keyPath)
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
+    }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
