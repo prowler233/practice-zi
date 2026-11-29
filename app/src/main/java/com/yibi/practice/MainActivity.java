@@ -26,18 +26,27 @@ public final class MainActivity extends Activity {
     final Handler handler=new Handler(Looper.getMainLooper());
     android.content.SharedPreferences prefs;
     Book book; int page=0, cols=6, mode=0, grid=0, opacity=27, color=INK; float width=4;
-    boolean penOnly=true, eraser=false, pressure=true, full=false, changing=false;
+    boolean penOnly=true, eraser=false, pressure=false, full=false, changing=false, resetting=false;
     Typeface practiceFont; LinearLayout root, bar, tools, bottom, sidebar, bookList; TextView title, counter, status;
     Button prev,next,undo,redo,pen,erase; Spinner modeSpinner,gridSpinner,colsSpinner; Sheet sheet;
     Bitmap source; File inkDir, libraryDir; String fontLabel="系统字体（可导入楷体）"; boolean dirty=false;
     final Runnable deferredSave=()->saveInk();
+    // Completed strokes are immutable. The UI keeps pending snapshots so a quick
+    // page switch never reloads an older file while the worker is still saving.
+    static final class PendingInk {
+        final File file;
+        final ArrayList<Stroke> strokes;
+        boolean failed;
+        PendingInk(File file, ArrayList<Stroke> strokes) { this.file=file; this.strokes=strokes; }
+    }
+    final HashMap<String,PendingInk> pendingInk=new HashMap<>();
     static class Book {
         String id,title,author,kind,text; int pages; boolean custom; int[] chars;
         Book(JSONObject j) throws JSONException {id=j.getString("id");title=j.getString("title");author=j.optString("author");kind=j.getString("kind");text=j.optString("text");pages=j.optInt("pages",1);custom=j.optBoolean("custom");chars=text.codePoints().filter(c->Character.UnicodeScript.of(c)==Character.UnicodeScript.HAN).toArray();}
         JSONObject json() throws JSONException {return new JSONObject().put("id",id).put("title",title).put("author",author).put("kind",kind).put("text",text).put("pages",pages).put("custom",custom);}
     }
     @Override public void onCreate(Bundle state){super.onCreate(state);prefs=getSharedPreferences("practice",MODE_PRIVATE);inkDir=new File(getFilesDir(),"ink");inkDir.mkdirs();libraryDir=new File(getFilesDir(),"books");libraryDir.mkdirs();
-        cols=prefs.getInt("cols",6);mode=prefs.getInt("mode",0);grid=prefs.getInt("grid",0);opacity=prefs.getInt("opacity",27);color=prefs.getInt("color",INK);width=prefs.getFloat("width",4);penOnly=prefs.getBoolean("penOnly",true);pressure=prefs.getBoolean("pressure",true);
+        cols=prefs.getInt("cols",6);mode=prefs.getInt("mode",0);grid=prefs.getInt("grid",0);opacity=prefs.getInt("opacity",27);color=prefs.getInt("color",INK);width=prefs.getFloat("width",4);penOnly=prefs.getBoolean("penOnly",true);pressure=prefs.getBoolean("pressure",false);
         loadFont();loadBooks();book=books.get(0);for(Book b:books)if(b.id.equals(prefs.getString("book","basic")))book=b;page=Math.min(total()-1,prefs.getInt("page_"+pagePrefix(),0));buildUI();loadPage();}
     int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
@@ -52,13 +61,103 @@ public final class MainActivity extends Activity {
     File pageFile(){return new File(inkDir,pagePrefix()+"_"+page+".json");}
     void savePrefs(){prefs.edit().putString("book",book.id).putInt("page_"+pagePrefix(),page).putInt("cols",cols).putInt("mode",mode).putInt("grid",grid).putInt("opacity",opacity).putInt("color",color).putFloat("width",width).putBoolean("penOnly",penOnly).putBoolean("pressure",pressure).apply();}
     void markDirty(){dirty=true;handler.removeCallbacks(deferredSave);handler.postDelayed(deferredSave,350);updateButtons();}
-    void saveInk(){handler.removeCallbacks(deferredSave);if(!dirty||sheet==null)return;try{JSONArray a=new JSONArray();for(Stroke s:sheet.strokes)a.put(s.json());File f=pageFile();if(a.length()==0){new AtomicFile(f).delete();}else atomic(f,a.toString().getBytes(StandardCharsets.UTF_8));dirty=false;}catch(Exception e){toast("笔迹保存失败，请导出备份");}}
-    void flush(){if(sheet!=null)sheet.finishStroke();saveInk();savePrefs();}
+    void enqueueInk(PendingInk snapshot) {
+        snapshot.failed=false;
+        io.execute(()->{
+            try {
+                JSONArray data=new JSONArray();
+                for(Stroke stroke:snapshot.strokes) data.put(stroke.json());
+                // Empty arrays are durable reset markers; stale backup files
+                // must never make a reset page reappear.
+                atomic(snapshot.file,data.toString().getBytes(StandardCharsets.UTF_8));
+                handler.post(()->pendingInk.remove(snapshot.file.getPath(),snapshot));
+            } catch(Exception error) {
+                handler.post(()->{
+                    if(pendingInk.get(snapshot.file.getPath())!=snapshot)return;
+                    snapshot.failed=true;
+                    if(!resetting&&pageFile().equals(snapshot.file))dirty=true;
+                    if(!isDestroyed())toast("笔迹保存失败，记录暂留内存，请导出备份");
+                });
+            }
+        });
+    }
+    void saveInk() {
+        handler.removeCallbacks(deferredSave);
+        if(resetting||!dirty||sheet==null)return;
+        PendingInk snapshot=new PendingInk(pageFile(),new ArrayList<>(sheet.strokes));
+        pendingInk.put(snapshot.file.getPath(),snapshot);
+        dirty=false;
+        enqueueInk(snapshot);
+    }
+    void flush() {
+        if(!resetting) {
+            if(sheet!=null)sheet.finishStroke();
+            saveInk();
+            for(PendingInk snapshot:new ArrayList<>(pendingInk.values()))
+                if(snapshot.failed)enqueueInk(snapshot);
+        }
+        savePrefs();
+    }
+    void showReset() {
+        sheet.finishStroke();
+        saveInk();
+        new AlertDialog.Builder(this).setTitle("重新练习 · 选择重置范围")
+            .setItems(new String[]{"当前页","当前字帖的全部笔迹","所有字帖的全部笔迹"},(dialog,scope)->confirmReset(scope))
+            .setNegativeButton("取消",null).show();
+    }
+    void confirmReset(int scope) {
+        final String[] titles={"重置当前页？","重置当前字帖？","重置全部练习笔迹？"};
+        String detail=scope==PracticeReset.PAGE
+            ?"将清除「"+book.title+"」当前模式、格数下第 "+(page+1)+" 页的笔迹。"
+            :scope==PracticeReset.BOOK
+            ?"将清除「"+book.title+"」所有页面、所有练习模式和格数下的笔迹。"
+            :"将清除所有字帖、所有页面、所有练习模式和格数下的笔迹。";
+        AlertDialog confirmation=new AlertDialog.Builder(this).setTitle(titles[scope])
+            .setMessage(detail+"\n\n字帖、导入文件、字体和设置会保留。重置后可再次书写，此操作不可撤销。")
+            .setNegativeButton("取消",null).setPositiveButton("确认重置",(dialog,which)->resetPractice(scope)).create();
+        confirmation.setOnShowListener(dialog->{
+            Button confirm=confirmation.getButton(AlertDialog.BUTTON_POSITIVE);
+            confirm.setTextColor(0xffae473e);
+            confirm.setEnabled(false);
+            // Prevent a rapid second tap from accepting a destructive dialog.
+            handler.postDelayed(()->{if(confirmation.isShowing())confirm.setEnabled(true);},700);
+            confirmation.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
+        });
+        confirmation.show();
+    }
+    void resetPractice(int scope) {
+        if(resetting)return;
+        flush();
+        final File current=pageFile();
+        final String bookId=book.id;
+        final ArrayList<File> pendingFiles=new ArrayList<>();
+        for(PendingInk snapshot:pendingInk.values())pendingFiles.add(snapshot.file);
+        resetting=true;
+        ProgressDialog progress=ProgressDialog.show(this,"重新练习","正在重置笔迹…",true,false);
+        io.execute(()->{
+            PracticeReset.Result result=PracticeReset.apply(inkDir,scope,bookId,current,pendingFiles,
+                file->atomic(file,"[]".getBytes(StandardCharsets.UTF_8)));
+            handler.post(()->{
+                for(File file:result.cleared)pendingInk.remove(file.getPath());
+                resetting=false;
+                if(isDestroyed())return;
+                progress.dismiss();
+                if(result.cleared.contains(current)) {
+                    dirty=false;
+                    sheet.strokes.clear();sheet.future.clear();sheet.active=null;sheet.pointer=-1;
+                    sheet.rebuildInk();
+                }
+                if(result.failed.isEmpty()&&scope!=PracticeReset.PAGE){page=0;loadPage();}
+                else {updateButtons();savePrefs();}
+                toast(result.failed.isEmpty()?"笔迹已重置，可以重新练习":"部分笔迹未能重置，请重试；字帖文件未删除");
+            });
+        });
+    }
     void switchBook(Book b){flush();book=b;page=Math.min(total()-1,prefs.getInt("page_"+pagePrefix(),0));loadPage();}
     void move(int n){if(n<0||n>=total()||n==page)return;flush();page=n;loadPage();}
     void changeLayout(int newMode,int newCols){if(mode==newMode&&cols==newCols)return;flush();mode=newMode;cols=newCols;page=Math.min(total()-1,prefs.getInt("page_"+pagePrefix(),0));loadPage();}
     void loadPage(){dirty=false;if(source!=null){source.recycle();source=null;}try{if(book.kind.equals("pdf")){try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(new File(libraryDir,book.id+".data"),ParcelFileDescriptor.MODE_READ_ONLY);PdfRenderer renderer=new PdfRenderer(fd);PdfRenderer.Page p=renderer.openPage(page)){int w=p.getWidth(),h=p.getHeight();float k=1400f/Math.max(w,h);source=Bitmap.createBitmap(Math.max(1,Math.round(w*k)),Math.max(1,Math.round(h*k)),Bitmap.Config.ARGB_8888);source.eraseColor(Color.WHITE);p.render(source,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);}}else if(book.kind.equals("image"))source=decodeImage(new File(libraryDir,book.id+".data"));}catch(Exception e){toast("字帖页面无法打开："+e.getMessage());}
-        sheet.strokes.clear();sheet.future.clear();sheet.active=null;sheet.pointer=-1;sheet.resetZoom();try{File f=pageFile();if(f.exists()||new File(f.getPath()+".bak").exists()){JSONArray a=new JSONArray(new String(readAll(new AtomicFile(f).openRead(),40*1024*1024),StandardCharsets.UTF_8));for(int i=0;i<a.length();i++)sheet.strokes.add(new Stroke(a.getJSONObject(i)));}}catch(Exception e){toast("笔迹读取失败，原文件仍保留");}
+        sheet.strokes.clear();sheet.future.clear();sheet.active=null;sheet.pointer=-1;sheet.resetZoom();try{File f=pageFile();PendingInk queued=pendingInk.get(f.getPath());if(queued!=null){sheet.strokes.addAll(queued.strokes);}else if(f.exists()||new File(f.getPath()+".bak").exists()){JSONArray a=new JSONArray(new String(readAll(new AtomicFile(f).openRead(),40*1024*1024),StandardCharsets.UTF_8));for(int i=0;i<a.length();i++)sheet.strokes.add(new Stroke(a.getJSONObject(i)));}}catch(Exception e){toast("笔迹读取失败，原文件仍保留");}
         sheet.rebuildGuide();sheet.rebuildInk();refresh();savePrefs();}
     Bitmap decodeImage(File f){BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;BitmapFactory.decodeFile(f.toString(),o);if(o.outWidth<=0||o.outHeight<=0)return null;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1800)o.inSampleSize*=2;o.inJustDecodeBounds=false;return BitmapFactory.decodeFile(f.toString(),o);}
     TextView label(String s,int size,int c){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(c);v.setGravity(Gravity.CENTER_VERTICAL);return v;}
@@ -70,7 +169,7 @@ public final class MainActivity extends Activity {
     void buildUI(){root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);root.setPadding(dp(8),dp(4),dp(8),dp(4));setContentView(root);
         bar=horizontal();add(bar,button("字帖库",this::showLibrary));title=label("一笔",20,GREEN);title.setMaxLines(1);title.setEllipsize(android.text.TextUtils.TruncateAt.END);weighted(bar,title);add(bar,button("＋ 导入",this::showImport));add(bar,button("设置",this::showSettings));add(bar,button("全屏",this::toggleFull));root.addView(bar,new LinearLayout.LayoutParams(-1,-2));
         tools=new LinearLayout(this);tools.setOrientation(LinearLayout.VERTICAL);LinearLayout row=horizontal();modeSpinner=spin(new String[]{"描红","对照临写","自由写"},mode,i->changeLayout(i,cols));colsSpinner=spin(new String[]{"4×4 大格","6×6 中格","8×8 小格"},(cols-4)/2,i->changeLayout(mode,4+i*2));gridSpinner=spin(new String[]{"米字格","田字格","方格","无格线"},grid,i->{if(grid!=i){grid=i;sheet.rebuildGuide();savePrefs();}});add(row,modeSpinner);add(row,colsSpinner);add(row,gridSpinner);add(row,button("深浅",this::showOpacity));add(row,button("导出",this::exportPage));tools.addView(scrollRow(row));
-        LinearLayout r2=horizontal();pen=button("笔 ✓",()->{eraser=false;updateButtons();});erase=button("橡皮",()->{eraser=true;updateButtons();});add(r2,pen);add(r2,erase);undo=button("撤销",()->{sheet.finishStroke();if(!sheet.strokes.isEmpty()){sheet.future.add(sheet.strokes.remove(sheet.strokes.size()-1));sheet.rebuildInk();markDirty();}});redo=button("重做",()->{sheet.finishStroke();if(!sheet.future.isEmpty()){sheet.strokes.add(sheet.future.remove(sheet.future.size()-1));sheet.rebuildInk();markDirty();}});add(r2,undo);add(r2,redo);add(r2,button("清空",()->new AlertDialog.Builder(this).setMessage("清空这一页的笔迹？").setNegativeButton("取消",null).setPositiveButton("清空",(d,w)->{sheet.finishStroke();sheet.strokes.clear();sheet.future.clear();sheet.rebuildInk();markDirty();}).show()));add(r2,button("笔宽/颜色",this::showPen));add(r2,button("复位缩放",()->sheet.resetZoom()));tools.addView(scrollRow(r2));root.addView(tools,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout r2=horizontal();pen=button("笔 ✓",()->{eraser=false;updateButtons();});erase=button("橡皮",()->{eraser=true;updateButtons();});add(r2,pen);add(r2,erase);undo=button("撤销",()->{sheet.finishStroke();if(!sheet.strokes.isEmpty()){sheet.future.add(sheet.strokes.remove(sheet.strokes.size()-1));sheet.rebuildInk();markDirty();}});redo=button("重做",()->{sheet.finishStroke();if(!sheet.future.isEmpty()){sheet.strokes.add(sheet.future.remove(sheet.future.size()-1));sheet.rebuildInk();markDirty();}});add(r2,undo);add(r2,redo);add(r2,button("重置",this::showReset));add(r2,button("笔宽/颜色",this::showPen));add(r2,button("复位缩放",()->sheet.resetZoom()));tools.addView(scrollRow(r2));root.addView(tools,new LinearLayout.LayoutParams(-1,-2));
         sheet=new Sheet();root.addView(sheet,new LinearLayout.LayoutParams(-1,0,1));
         bottom=horizontal();prev=button("‹ 上一页",()->move(page-1));next=button("下一页 ›",()->move(page+1));add(bottom,prev);counter=label("1 / 1",15,INK);counter.setGravity(Gravity.CENTER);weighted(bottom,counter);counter.setOnClickListener(v->jump());add(bottom,next);root.addView(bottom,new LinearLayout.LayoutParams(-1,-2));status=label("",12,MUTED);status.setGravity(Gravity.CENTER);root.addView(status,new LinearLayout.LayoutParams(-1,dp(24)));}
     HorizontalScrollView scrollRow(LinearLayout row){HorizontalScrollView h=new HorizontalScrollView(this);h.setHorizontalScrollBarEnabled(false);h.addView(row);return h;}
@@ -78,11 +177,11 @@ public final class MainActivity extends Activity {
     void updateButtons(){if(sheet==null||undo==null)return;undo.setEnabled(!sheet.strokes.isEmpty());redo.setEnabled(!sheet.future.isEmpty());pen.setText(eraser?"笔":"笔 ✓");erase.setText(eraser?"橡皮 ✓":"橡皮");}
     void toggleFull(){full=!full;tools.setVisibility(full?View.GONE:View.VISIBLE);status.setVisibility(full?View.GONE:View.VISIBLE);if(full)getWindow().getDecorView().setSystemUiVisibility(5894);else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);}
     void showLibrary(){String[] names=new String[books.size()];int selected=books.indexOf(book);for(int i=0;i<names.length;i++){Book b=books.get(i);names[i]=b.title+(b.custom?" · 自定义":"")+(b.author.isEmpty()?"":"\n"+b.author);}new AlertDialog.Builder(this).setTitle("我的字帖").setSingleChoiceItems(names,selected,(d,i)->{d.dismiss();switchBook(books.get(i));}).setNegativeButton("关闭",null).setNeutralButton("管理自定义字帖",(d,w)->manage()).show();}
-    void manage(){ArrayList<Book> custom=new ArrayList<>();for(Book b:books)if(b.custom)custom.add(b);if(custom.isEmpty()){toast("暂无自定义字帖");return;}String[] n=custom.stream().map(b->b.title).toArray(String[]::new);new AlertDialog.Builder(this).setTitle("选择要删除的自定义字帖").setItems(n,(d,i)->new AlertDialog.Builder(this).setMessage("删除「"+n[i]+"」及其所有笔迹？").setNegativeButton("取消",null).setPositiveButton("删除",(a,w)->{Book b=custom.get(i);flush();books.remove(b);try{persistBooks();}catch(Exception e){books.add(b);toast("删除失败");return;}new File(libraryDir,b.id+".data").delete();File[] fs=inkDir.listFiles();if(fs!=null)for(File f:fs)if(f.getName().startsWith(b.id+"_"))f.delete();if(book==b)switchBook(books.get(0));else refresh();}).show()).show();}
+    void manage(){ArrayList<Book> custom=new ArrayList<>();for(Book b:books)if(b.custom)custom.add(b);if(custom.isEmpty()){toast("暂无自定义字帖");return;}String[] n=custom.stream().map(b->b.title).toArray(String[]::new);new AlertDialog.Builder(this).setTitle("选择要删除的自定义字帖").setItems(n,(d,i)->new AlertDialog.Builder(this).setMessage("删除「"+n[i]+"」及其所有笔迹？").setNegativeButton("取消",null).setPositiveButton("删除",(a,w)->{Book b=custom.get(i);flush();books.remove(b);try{persistBooks();}catch(Exception e){books.add(b);toast("删除失败");return;}new File(libraryDir,b.id+".data").delete();pendingInk.entrySet().removeIf(entry->entry.getValue().file.getName().startsWith(b.id+"_"));io.execute(()->{File[] fs=inkDir.listFiles();if(fs!=null)for(File f:fs)if(f.getName().startsWith(b.id+"_"))f.delete();});if(book==b)switchBook(books.get(0));else refresh();}).show()).show();}
     void jump(){EditText e=new EditText(this);e.setInputType(2);e.setText(String.valueOf(page+1));new AlertDialog.Builder(this).setTitle("跳转页码（1–"+total()+"）").setView(e).setNegativeButton("取消",null).setPositiveButton("跳转",(d,w)->{try{int p=Integer.parseInt(e.getText().toString());if(p<1||p>total())toast("页码超出范围");else move(p-1);}catch(Exception x){toast("请输入页码");}}).show();}
     void showOpacity(){SeekBar s=new SeekBar(this);s.setMax(100);s.setProgress(opacity);s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){savePrefs();}public void onProgressChanged(SeekBar b,int i,boolean u){opacity=i;sheet.rebuildGuide();}});new AlertDialog.Builder(this).setTitle("范字深浅").setView(s).setPositiveButton("完成",(d,w)->savePrefs()).show();}
     void showPen(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setPadding(dp(20),dp(8),dp(20),dp(8));add(l,label("笔宽（细到粗）",14,INK));SeekBar s=new SeekBar(this);s.setMax(18);s.setProgress(Math.round(width)-1);l.addView(s,new LinearLayout.LayoutParams(-1,-2));s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){savePrefs();}public void onProgressChanged(SeekBar b,int i,boolean u){width=1+i;}});add(l,label("墨色",14,INK));LinearLayout r=horizontal();int[] colors={INK,0xff1c273b,0xffae473e,0xff386452};String[] names={"墨黑","蓝黑","朱红","青绿"};for(int i=0;i<colors.length;i++){final int c=colors[i];add(r,button(names[i],()->{color=c;savePrefs();toast("已切换墨色");}));}l.addView(r);new AlertDialog.Builder(this).setTitle("书写工具").setView(l).setPositiveButton("完成",(d,w)->savePrefs()).show();}
-    void showSettings(){String[] labels={"仅 S Pen 书写（手指翻页/缩放）","启用笔压粗细变化"};new AlertDialog.Builder(this).setTitle("书写设置 · "+fontLabel).setMultiChoiceItems(labels,new boolean[]{penOnly,pressure},(d,i,on)->{if(i==0)penOnly=on;else pressure=on;savePrefs();refresh();}).setNeutralButton("导入 TTF/OTF 字体",(d,w)->pick(FONT,new String[]{"*/*"})).setPositiveButton("完成",null).show();}
+    void showSettings(){String[] labels={"仅 S Pen 书写（手指翻页/缩放）","压感粗细（关闭时等宽）"};new AlertDialog.Builder(this).setTitle("书写设置 · "+fontLabel).setMultiChoiceItems(labels,new boolean[]{penOnly,pressure},(d,i,on)->{if(i==0)penOnly=on;else pressure=on;savePrefs();refresh();}).setNeutralButton("导入 TTF/OTF 字体",(d,w)->pick(FONT,new String[]{"*/*"})).setPositiveButton("完成",null).show();}
     void showImport(){new AlertDialog.Builder(this).setTitle("新建 / 导入字帖").setItems(new String[]{"粘贴或输入文字","导入 TXT、PDF、图片"},(d,i)->{if(i==0)textDialog();else pick(IMPORT,new String[]{"text/plain","application/pdf","image/*"});}).show();}
     void textDialog(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setPadding(dp(20),dp(8),dp(20),dp(8));EditText n=new EditText(this),t=new EditText(this);n.setHint("字帖名称");t.setHint("粘贴要练习的文字");t.setMinLines(5);t.setGravity(Gravity.TOP);l.addView(n,new LinearLayout.LayoutParams(-1,-2));l.addView(t,new LinearLayout.LayoutParams(-1,-2));new AlertDialog.Builder(this).setTitle("新建文字字帖").setView(l).setNegativeButton("取消",null).setPositiveButton("创建",(d,w)->{try{Book b=newBook(n.getText().toString().trim(),"text",t.getText().toString(),1);if(b.chars.length==0){toast("没有可练习的汉字");return;}register(b);}catch(Exception e){toast("创建失败："+e.getMessage());}}).show();}
     Book newBook(String name,String kind,String text,int pages) throws Exception{return new Book(new JSONObject().put("id",UUID.randomUUID().toString()).put("title",name.isEmpty()?"我的字帖":name).put("kind",kind).put("text",text).put("pages",pages).put("custom",true));}
@@ -96,33 +195,75 @@ public final class MainActivity extends Activity {
     Bitmap exportBitmap;
     void exportPage(){sheet.finishStroke();saveInk();if(exportBitmap!=null)exportBitmap.recycle();exportBitmap=sheet.composite();Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/png").putExtra(Intent.EXTRA_TITLE,book.title+"-第"+(page+1)+"页.png");startActivityForResult(i,EXPORT);}
     void writeExport(Uri u){Bitmap b=exportBitmap;exportBitmap=null;if(b==null){toast("请重新导出");return;}io.submit(()->{try(OutputStream os=getContentResolver().openOutputStream(u)){if(os==null||!b.compress(Bitmap.CompressFormat.PNG,100,os))throw new IOException("写入失败");runOnUiThread(()->toast("作品已导出"));}catch(Exception e){runOnUiThread(()->toast("导出失败"));}finally{b.recycle();}});}
-    @Override protected void onPause(){flush();super.onPause();}
+    @Override protected void onPause(){flush();if(sheet!=null){sheet.penHovering=false;sheet.penGuardUntil=0;sheet.fingers=false;sheet.multi=false;}super.onPause();}
     @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);if(sheet!=null)sheet.resetZoom();}
     @Override protected void onDestroy(){handler.removeCallbacks(deferredSave);io.shutdown();if(exportBitmap!=null)exportBitmap.recycle();super.onDestroy();}
 
     static class Pt {float x,y,p;Pt(float x,float y,float p){this.x=x;this.y=y;this.p=p;}}
     static class Stroke {int color;float width;boolean erase;ArrayList<Pt> points=new ArrayList<>();Stroke(int c,float w,boolean e){color=c;width=w;erase=e;}Stroke(JSONObject j)throws JSONException{color=j.getInt("c");width=(float)j.getDouble("w");erase=j.getBoolean("e");JSONArray a=j.getJSONArray("p");for(int i=0;i<a.length();i++){JSONArray p=a.getJSONArray(i);points.add(new Pt((float)p.getDouble(0),(float)p.getDouble(1),(float)p.getDouble(2)));}}JSONObject json()throws JSONException{JSONArray a=new JSONArray();for(Pt p:points)a.put(new JSONArray().put((double)p.x).put((double)p.y).put((double)p.p));return new JSONObject().put("c",color).put("w",(double)width).put("e",erase).put("p",a);}}
     final class Sheet extends View {
-        static final int N=1440;final Bitmap guide=Bitmap.createBitmap(N,N,Bitmap.Config.ARGB_8888),ink=Bitmap.createBitmap(N,N,Bitmap.Config.ARGB_8888);final Canvas g=new Canvas(guide),ic=new Canvas(ink);final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);final ArrayList<Stroke> strokes=new ArrayList<>(),future=new ArrayList<>();Stroke active;int pointer=-1;float zoom=1,panX=0,panY=0,downX,downY,lastX,lastY;boolean fingers=false,multi=false;ScaleGestureDetector scale;
+        static final int N=1440;final Bitmap guide=Bitmap.createBitmap(N,N,Bitmap.Config.ARGB_8888),ink=Bitmap.createBitmap(N,N,Bitmap.Config.ARGB_8888);final Canvas g=new Canvas(guide),ic=new Canvas(ink);final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);final ArrayList<Stroke> strokes=new ArrayList<>(),future=new ArrayList<>();Stroke active;int pointer=-1;float zoom=1,panX=0,panY=0,downX,downY,lastX,lastY;boolean fingers=false,multi=false,penHovering=false;long penGuardUntil;final RectF drawingBounds=new RectF();ScaleGestureDetector scale;
         Sheet(){super(MainActivity.this);setContentDescription("手写练习画布");setFocusable(true);scale=new ScaleGestureDetector(MainActivity.this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){public boolean onScale(ScaleGestureDetector d){float old=zoom;float x=d.getFocusX(),y=d.getFocusY();float nx=localX(x),ny=localY(y);zoom=Math.max(1,Math.min(4,zoom*d.getScaleFactor()));panX=x-(getWidth()-side())/2-nx*side()/N;panY=y-(getHeight()-side())/2-ny*side()/N;clampPan();invalidate();return true;}});}
         float side(){return Math.max(1,Math.min(getWidth(),getHeight())-dp(8))*zoom;}float left(){return (getWidth()-side())/2+panX;}float top(){return(getHeight()-side())/2+panY;}float localX(float x){return(x-left())*N/side();}float localY(float y){return(y-top())*N/side();}float clamp(float f){return Math.max(0,Math.min(N,f));}
         void clampPan(){float maxX=Math.max(0,(side()-Math.min(getWidth(),getHeight())+dp(8))/2);panX=Math.max(-maxX,Math.min(maxX,panX));panY=Math.max(-maxX,Math.min(maxX,panY));}
         void resetZoom(){zoom=1;panX=panY=0;invalidate();}
         void rebuildGuide(){g.drawColor(PAPER);paint.reset();paint.setAntiAlias(true);paint.setFilterBitmap(true);if(book.kind.equals("pdf")||book.kind.equals("image")){if(source!=null){float k=Math.min((float)N/source.getWidth(),(float)N/source.getHeight());float w=source.getWidth()*k,h=source.getHeight()*k;paint.setAlpha(Math.round(255*opacity/100f));g.drawBitmap(source,null,new RectF((N-w)/2,(N-h)/2,(N+w)/2,(N+h)/2),paint);paint.setAlpha(255);}invalidate();return;}
             float margin=28,cell=(N-2*margin)/cols;for(int r=0;r<cols;r++)for(int c=0;c<cols;c++){float x=margin+c*cell,y=margin+r*cell;paint.setColor(0xffcda99c);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.7f);if(grid!=3)g.drawRect(x,y,x+cell,y+cell,paint);if(grid==0||grid==1){paint.setColor(0xffddc6bb);paint.setStrokeWidth(1.2f);paint.setPathEffect(new DashPathEffect(new float[]{8,7},0));g.drawLine(x+cell/2,y,x+cell/2,y+cell,paint);g.drawLine(x,y+cell/2,x+cell,y+cell/2,paint);if(grid==0){g.drawLine(x,y,x+cell,y+cell,paint);g.drawLine(x+cell,y,x,y+cell,paint);}paint.setPathEffect(null);}if(book.kind.equals("text")&&mode!=2&&(mode!=1||c%2==0)){int idx=page*capacity()+(r*cols+c)/(mode==1?2:1);if(idx<book.chars.length){paint.setStyle(Paint.Style.FILL);paint.setColor(INK);paint.setAlpha(mode==1?235:Math.round(255*opacity/100f));paint.setTypeface(practiceFont);paint.setTextSize(cell*.72f);paint.setTextAlign(Paint.Align.CENTER);String ch=new String(Character.toChars(book.chars[idx]));Paint.FontMetrics fm=paint.getFontMetrics();g.drawText(ch,x+cell/2,y+cell/2-(fm.ascent+fm.descent)/2,paint);paint.setAlpha(255);}}}invalidate();}
-        void rebuildInk(){ink.eraseColor(Color.TRANSPARENT);for(Stroke s:strokes)drawStroke(s);if(active!=null)drawStroke(active);invalidate();}
-        void drawStroke(Stroke s){if(s.points.isEmpty())return;segment(s,null,s.points.get(0));for(int i=1;i<s.points.size();i++)segment(s,s.points.get(i-1),s.points.get(i));}
-        void segment(Stroke s,Pt a,Pt b){paint.reset();paint.setAntiAlias(true);paint.setColor(s.color);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);if(s.erase)paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));float w=s.width*(s.erase?1:b.p);if(a==null){paint.setStyle(Paint.Style.FILL);ic.drawCircle(b.x,b.y,w/2,paint);}else{paint.setStrokeWidth(s.width*(s.erase?1:(a.p+b.p)/2));ic.drawLine(a.x,a.y,b.x,b.y,paint);paint.setStyle(Paint.Style.FILL);ic.drawCircle(b.x,b.y,w/2,paint);}paint.setXfermode(null);}
-        void addPoint(float x,float y,float p){if(active==null)return;Pt b=new Pt(clamp(localX(x)),clamp(localY(y)),p);Pt a=active.points.isEmpty()?null:active.points.get(active.points.size()-1);if(a!=null&&Math.abs(a.x-b.x)+Math.abs(a.y-b.y)<.1f)return;active.points.add(b);segment(active,a,b);postInvalidateOnAnimation();}
+        void rebuildInk(){ink.eraseColor(Color.TRANSPARENT);for(Stroke stroke:strokes)drawStroke(ic,stroke);if(active!=null&&active.erase)drawStroke(ic,active);invalidate();}
+        void drawStroke(Canvas target,Stroke stroke){if(stroke.points.isEmpty())return;segment(target,stroke,null,stroke.points.get(0));for(int i=1;i<stroke.points.size();i++)segment(target,stroke,stroke.points.get(i-1),stroke.points.get(i));}
+        void segment(Canvas target,Stroke stroke,Pt a,Pt b){paint.reset();paint.setAntiAlias(true);paint.setColor(stroke.color);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);if(stroke.erase)paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));float w=stroke.width*(stroke.erase?1:b.p);if(a==null){paint.setStyle(Paint.Style.FILL);target.drawCircle(b.x,b.y,w/2,paint);}else{paint.setStrokeWidth(stroke.width*(stroke.erase?1:(a.p+b.p)/2));target.drawLine(a.x,a.y,b.x,b.y,paint);paint.setStyle(Paint.Style.FILL);target.drawCircle(b.x,b.y,w/2,paint);}paint.setXfermode(null);}
+        void addPoint(float x,float y,float p){
+            if(active==null)return;
+            Pt b=new Pt(clamp(localX(x)),clamp(localY(y)),p);
+            Pt a=active.points.isEmpty()?null:active.points.get(active.points.size()-1);
+            if(a!=null&&a.x==b.x&&a.y==b.y&&a.p==b.p)return;
+            active.points.add(b);
+            // Preserve actual samples: no trajectory smoothing, beautification,
+            // invented taper or prediction points are saved.
+            if(active.erase)segment(ic,active,a,b);
+            invalidate();
+        }
         float pval(float p,boolean stylus){return pressure&&stylus?Math.max(.45f,Math.min(1.8f,.55f+p*1.1f)):1;}
         boolean stylus(MotionEvent e,int i){int t=e.getToolType(i);return t==MotionEvent.TOOL_TYPE_STYLUS||t==MotionEvent.TOOL_TYPE_ERASER;}
-        void start(MotionEvent e,int i){float x=localX(e.getX(i)),y=localY(e.getY(i));if(x<0||x>N||y<0||y>N)return;pointer=e.getPointerId(i);boolean er=eraser||e.getToolType(i)==MotionEvent.TOOL_TYPE_ERASER||(e.getButtonState()&MotionEvent.BUTTON_STYLUS_PRIMARY)!=0;active=new Stroke(color,er?Math.max(24,width*5):width*2,er);addPoint(e.getX(i),e.getY(i),pval(e.getPressure(i),stylus(e,i)));}
-        void finishStroke(){if(active!=null){if(!active.points.isEmpty()){strokes.add(active);future.clear();markDirty();}active=null;}pointer=-1;}
-        @Override protected void onDraw(Canvas c){super.onDraw(c);paint.reset();paint.setFilterBitmap(true);RectF r=new RectF(left(),top(),left()+side(),top()+side());c.save();c.clipRect(0,0,getWidth(),getHeight());c.drawBitmap(guide,null,r,paint);c.drawBitmap(ink,null,r,paint);c.restore();}
+        void start(MotionEvent e,int i){float x=localX(e.getX(i)),y=localY(e.getY(i));if(x<0||x>N||y<0||y>N)return;pointer=e.getPointerId(i);boolean er=eraser||e.getToolType(i)==MotionEvent.TOOL_TYPE_ERASER||(e.getButtonState()&MotionEvent.BUTTON_STYLUS_PRIMARY)!=0;active=new Stroke(color,er?Math.max(24,width*5):width*2,er);if(stylus(e,i)){requestUnbufferedDispatch(e);penGuardUntil=SystemClock.uptimeMillis()+200;}addPoint(e.getX(i),e.getY(i),pval(e.getPressure(i),stylus(e,i)));}
+        void finishStroke(){
+            if(active!=null){
+                if(!active.points.isEmpty()){
+                    if(!active.erase)drawStroke(ic,active);
+                    strokes.add(active);future.clear();active=null;markDirty();
+                }else active=null;
+            }
+            pointer=-1;invalidate();
+        }
+        void cancelStroke(){active=null;pointer=-1;fingers=false;multi=false;rebuildInk();}
+        @Override public boolean onHoverEvent(MotionEvent event){
+            if(stylus(event,event.getActionIndex())){
+                penHovering=event.getActionMasked()!=MotionEvent.ACTION_HOVER_EXIT;
+                penGuardUntil=SystemClock.uptimeMillis()+200;
+                fingers=false;multi=false;
+            }
+            return super.onHoverEvent(event);
+        }
+        @Override protected void onDraw(Canvas canvas){
+            super.onDraw(canvas);
+            paint.reset();paint.setFilterBitmap(true);
+            drawingBounds.set(left(),top(),left()+side(),top()+side());
+            canvas.save();canvas.clipRect(0,0,getWidth(),getHeight());
+            canvas.drawBitmap(guide,null,drawingBounds,paint);
+            canvas.drawBitmap(ink,null,drawingBounds,paint);
+            if(active!=null&&!active.erase){
+                // Live pen samples draw directly; the large ink bitmap changes
+                // only at pen-up instead of being rewritten at every sample.
+                canvas.save();canvas.translate(drawingBounds.left,drawingBounds.top);
+                canvas.scale(drawingBounds.width()/N,drawingBounds.height()/N);
+                canvas.clipRect(0,0,N,N);drawStroke(canvas,active);canvas.restore();
+            }
+            canvas.restore();
+        }
         Bitmap composite(){Bitmap b=Bitmap.createBitmap(N,N,Bitmap.Config.ARGB_8888);Canvas c=new Canvas(b);c.drawBitmap(guide,0,0,null);c.drawBitmap(ink,0,0,null);return b;}
-        @Override public boolean onTouchEvent(MotionEvent e){int a=e.getActionMasked(),i=e.getActionIndex();if(a==MotionEvent.ACTION_CANCEL){if(active!=null){active=null;rebuildInk();}pointer=-1;fingers=false;multi=false;return true;}
+        @Override public boolean onTouchEvent(MotionEvent e){int a=e.getActionMasked(),i=e.getActionIndex();if(resetting)return true;if(a==MotionEvent.ACTION_CANCEL){cancelStroke();return true;}if(pointer==-1&&penOnly&&!stylus(e,i)&&(penHovering||SystemClock.uptimeMillis()<penGuardUntil)){fingers=false;multi=false;return true;}
             if(a==MotionEvent.ACTION_DOWN||a==MotionEvent.ACTION_POINTER_DOWN){if(stylus(e,i)||(!penOnly&&a==MotionEvent.ACTION_DOWN)){if(pointer!=-1&&stylus(e,i)){finishStroke();}if(pointer==-1){fingers=false;multi=false;start(e,i);}return true;}if(pointer!=-1)return true;if(penOnly){if(a==MotionEvent.ACTION_DOWN){fingers=true;multi=false;downX=lastX=e.getX(i);downY=lastY=e.getY(i);}else multi=true;scale.onTouchEvent(e);return true;}}
-            if(pointer!=-1){int pi=e.findPointerIndex(pointer);if(pi>=0&&a==MotionEvent.ACTION_MOVE){for(int h=0;h<e.getHistorySize();h++)addPoint(e.getHistoricalX(pi,h),e.getHistoricalY(pi,h),pval(e.getHistoricalPressure(pi,h),stylus(e,pi)));addPoint(e.getX(pi),e.getY(pi),pval(e.getPressure(pi),stylus(e,pi)));}if((a==MotionEvent.ACTION_UP||a==MotionEvent.ACTION_POINTER_UP)&&e.getPointerId(i)==pointer){addPoint(e.getX(i),e.getY(i),pval(e.getPressure(i),stylus(e,i)));finishStroke();}return true;}
+            if(pointer!=-1){penGuardUntil=SystemClock.uptimeMillis()+200;int pi=e.findPointerIndex(pointer);if(pi>=0&&a==MotionEvent.ACTION_MOVE){for(int h=0;h<e.getHistorySize();h++)addPoint(e.getHistoricalX(pi,h),e.getHistoricalY(pi,h),pval(e.getHistoricalPressure(pi,h),stylus(e,pi)));addPoint(e.getX(pi),e.getY(pi),pval(e.getPressure(pi),stylus(e,pi)));}if((a==MotionEvent.ACTION_UP||a==MotionEvent.ACTION_POINTER_UP)&&e.getPointerId(i)==pointer){if(Build.VERSION.SDK_INT>=33&&(e.getFlags()&MotionEvent.FLAG_CANCELED)!=0){cancelStroke();return true;}addPoint(e.getX(i),e.getY(i),pval(e.getPressure(i),stylus(e,i)));finishStroke();}return true;}
             if(fingers&&penOnly){scale.onTouchEvent(e);if(a==MotionEvent.ACTION_MOVE&&e.getPointerCount()==1&&zoom>1&&!multi){panX+=e.getX()-lastX;panY+=e.getY()-lastY;lastX=e.getX();lastY=e.getY();clampPan();invalidate();}if(a==MotionEvent.ACTION_UP){float dx=e.getX()-downX,dy=e.getY()-downY;if(!multi&&zoom<=1.01f&&Math.abs(dx)>dp(60)&&Math.abs(dx)>Math.abs(dy)*1.5f)move(page+(dx<0?1:-1));fingers=false;multi=false;performClick();}return true;}return true;}
         @Override public boolean performClick(){super.performClick();return true;}
     }

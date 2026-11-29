@@ -44,7 +44,7 @@ jobs:
         env:
           YIBI_VERSION_CODE: ${{ github.run_number }}
           YIBI_VERSION_NAME: 1.0.${{ github.run_number }}
-        run: gradle :app:assembleDebug :app:lintDebug --no-daemon --stacktrace
+        run: gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --no-daemon --stacktrace
       - name: Verify signed APK
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/app-debug.apk.signing.txt
@@ -62,6 +62,13 @@ jobs:
         with:
           name: android-lint-reports
           path: app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-unit-test-results
+          path: app/build/test-results/testDebugUnitTest/
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
