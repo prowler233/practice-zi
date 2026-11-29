@@ -8,7 +8,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
-import android.view.accessibility.AccessibilityNodeInfo;
+import android.app.AlertDialog;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
@@ -58,12 +58,16 @@ public final class PracticeSmokeRunner extends Instrumentation {
     private void stroke(){touch(MotionEvent.ACTION_DOWN,.25f);touch(MotionEvent.ACTION_MOVE,.3f);touch(MotionEvent.ACTION_UP,.35f);}
     private void testFontOptions() throws Exception {
         onMain(()->activity.showFonts());waitForIdleSync();
-        waitNode("田英章硬笔楷书 · 待导入");
-        waitNode("方正硬笔楷书 · 待导入");
-        waitNode("庞中华硬笔楷书 · 待导入");
+        onMain(()->{
+            require(activity.fontChooser.isShowing(),"Font chooser is not visible");
+            android.widget.ListAdapter options=activity.fontChooser.getListView().getAdapter();
+            require("田英章硬笔楷书 · 待导入".equals(options.getItem(1)),"Missing Tian font slot");
+            require("方正硬笔楷书 · 待导入".equals(options.getItem(2)),"Missing Founder font slot");
+            require("庞中华硬笔楷书 · 待导入".equals(options.getItem(3)),"Missing Pang font slot");
+        });
         require(!activity.fontFile("tianyingzhang").equals(activity.fontFile("founder")),"Font slots share a file");
         require(!activity.fontFile("founder").equals(activity.fontFile("pangzhonghua")),"Font slots share a file");
-        String selected=activity.selectedFont;click("取消");
+        String selected=activity.selectedFont;onMain(()->activity.fontChooser.getButton(AlertDialog.BUTTON_NEGATIVE).performClick());
         require(selected.equals(activity.selectedFont),"Cancelling font chooser changed the font");
         File bad=new File(activity.getCacheDir(),"not-a-font.ttf");write(bad,"invalid font");
         boolean rejected=false;try{activity.readFont(bad);}catch(java.io.IOException expected){rejected=true;}
@@ -102,36 +106,18 @@ public final class PracticeSmokeRunner extends Instrumentation {
         finally {release.countDown();}
         drain();require(!read(activity.pageFile()).equals("[]"),"Pending ink was not persisted");passed++;
     }
-    private AccessibilityNodeInfo node(String text) {
-        AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
-        if(root==null)return null;
-        for(AccessibilityNodeInfo item:root.findAccessibilityNodeInfosByText(text))
-            if(text.contentEquals(item.getText()==null?"":item.getText()))return item;
-        return null;
-    }
-    private AccessibilityNodeInfo waitNode(String text) {
-        long deadline=SystemClock.uptimeMillis()+5000;
-        while(SystemClock.uptimeMillis()<deadline){AccessibilityNodeInfo item=node(text);if(item!=null)return item;SystemClock.sleep(50);}
-        throw new AssertionError("Missing UI control: "+text);
-    }
-    private void click(String text){
-        AccessibilityNodeInfo target=waitNode(text);
-        if(!target.performAction(AccessibilityNodeInfo.ACTION_CLICK)){
-            android.graphics.Rect bounds=new android.graphics.Rect();target.getBoundsInScreen(bounds);
-            require(!bounds.isEmpty(),"No clickable bounds for "+text);
-            long now=SystemClock.uptimeMillis();
-            MotionEvent down=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,bounds.centerX(),bounds.centerY(),0);
-            MotionEvent up=MotionEvent.obtain(now,now+20,MotionEvent.ACTION_UP,bounds.centerX(),bounds.centerY(),0);
-            down.setSource(InputDevice.SOURCE_TOUCHSCREEN);up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-            sendPointerSync(down);sendPointerSync(up);down.recycle();up.recycle();
-        }
-        waitForIdleSync();
-    }
     private void acceptReset(int scope) throws Exception {
-        onMain(()->activity.confirmReset(scope));waitForIdleSync();
-        require(!waitNode("确认重置").isEnabled(),"Confirmation did not block rapid double taps");
-        SystemClock.sleep(800);click("确认重置");drain();
-        require(!activity.resetting,"Reset did not finish");
+        onMain(()->{
+            activity.confirmReset(scope);
+            require(activity.resetConfirmation.isShowing(),"Reset confirmation did not open");
+            require(!activity.resetConfirmation.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled(),"Confirmation did not block rapid double taps");
+        });
+        SystemClock.sleep(800);
+        onMain(()->{
+            require(activity.resetConfirmation.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled(),"Confirmation never became available");
+            activity.resetConfirmation.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        });
+        drain();require(!activity.resetting,"Reset did not finish");
     }
     private void testConfirmationAndPageReset() throws Exception {
         File current=activity.pageFile(),next=new File(activity.inkDir,"basic_0_6_1.json"),otherMode=new File(activity.inkDir,"basic_1_4_0.json");
@@ -139,7 +125,16 @@ public final class PracticeSmokeRunner extends Instrumentation {
         String before=read(current);
         onMain(()->activity.showReset());waitForIdleSync();
         require(read(current).equals(before),"Opening reset selector changed data");
-        click("当前页");waitNode("确认重置");click("取消");
+        onMain(()->{
+            require(activity.resetChooser.isShowing(),"Reset scope chooser did not open");
+            android.widget.ListView options=activity.resetChooser.getListView();
+            options.performItemClick(options.getChildAt(0),0,options.getAdapter().getItemId(0));
+        });
+        waitForIdleSync();
+        onMain(()->{
+            require(activity.resetConfirmation!=null&&activity.resetConfirmation.isShowing(),"Selecting current page skipped confirmation");
+            activity.resetConfirmation.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+        });
         require(read(current).equals(before),"Cancelling confirmation changed ink");
         acceptReset(PracticeReset.PAGE);
         require(read(current).equals("[]"),"Current page was not reset");

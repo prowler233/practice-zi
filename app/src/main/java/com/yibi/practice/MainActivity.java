@@ -31,6 +31,7 @@ public final class MainActivity extends Activity {
     Book book; int page=0, cols=6, mode=0, grid=0, opacity=27, color=INK; float width=4;
     boolean penOnly=true, eraser=false, pressure=false, full=false, changing=false, resetting=false;
     Typeface practiceFont; LinearLayout root, bar, tools, bottom, sidebar, bookList; TextView title, counter, status;
+    AlertDialog resetChooser,resetConfirmation,fontChooser;
     Button prev,next,undo,redo,pen,erase; Spinner modeSpinner,gridSpinner,colsSpinner; Sheet sheet;
     Bitmap source; File inkDir, libraryDir; String fontLabel="系统字体（可导入楷体）"; boolean dirty=false;
     final Runnable deferredSave=()->saveInk();
@@ -105,7 +106,7 @@ public final class MainActivity extends Activity {
             boolean needsFile=i>=1&&i<=4;
             names[i]=FONT_NAMES[i]+(needsFile?(fontFile(FONT_IDS[i]).isFile()?" · 已导入":" · 待导入"):"");
         }
-        new AlertDialog.Builder(this).setTitle("练字范字字体")
+        fontChooser=new AlertDialog.Builder(this).setTitle("练字范字字体")
             .setSingleChoiceItems(names,fontIndex(selectedFont),(dialog,index)->{
                 dialog.dismiss();
                 if(index>=1&&index<=4&&!fontFile(FONT_IDS[index]).isFile())importFont(FONT_IDS[index]);
@@ -160,7 +161,7 @@ public final class MainActivity extends Activity {
     void showReset() {
         sheet.finishStroke();
         saveInk();
-        new AlertDialog.Builder(this).setTitle("重新练习 · 选择重置范围")
+        resetChooser=new AlertDialog.Builder(this).setTitle("重新练习 · 选择重置范围")
             .setItems(new String[]{"当前页","当前字帖的全部笔迹","所有字帖的全部笔迹"},(dialog,scope)->confirmReset(scope))
             .setNegativeButton("取消",null).show();
     }
@@ -182,6 +183,7 @@ public final class MainActivity extends Activity {
             handler.postDelayed(()->{if(confirmation.isShowing())confirm.setEnabled(true);},700);
             confirmation.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
         });
+        resetConfirmation=confirmation;
         confirmation.show();
     }
     void resetPractice(int scope) {
@@ -257,7 +259,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state){state.putString("pendingFontSlot",pendingFontSlot);super.onSaveInstanceState(state);}
     @Override protected void onPause(){flush();if(sheet!=null){sheet.penHovering=false;sheet.penGuardUntil=0;sheet.fingers=false;sheet.multi=false;}super.onPause();}
     @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);if(sheet!=null)sheet.resetZoom();}
-    @Override protected void onDestroy(){handler.removeCallbacks(deferredSave);io.shutdown();if(exportBitmap!=null)exportBitmap.recycle();super.onDestroy();}
+    @Override protected void onDestroy(){for(AlertDialog dialog:new AlertDialog[]{resetChooser,resetConfirmation,fontChooser})if(dialog!=null&&dialog.isShowing())dialog.dismiss();handler.removeCallbacks(deferredSave);io.shutdown();if(exportBitmap!=null)exportBitmap.recycle();super.onDestroy();}
 
     static class Pt {float x,y,p;Pt(float x,float y,float p){this.x=x;this.y=y;this.p=p;}}
     static class Stroke {int color;float width;boolean erase;ArrayList<Pt> points=new ArrayList<>();Stroke(int c,float w,boolean e){color=c;width=w;erase=e;}Stroke(JSONObject j)throws JSONException{color=j.getInt("c");width=(float)j.getDouble("w");erase=j.getBoolean("e");JSONArray a=j.getJSONArray("p");for(int i=0;i<a.length();i++){JSONArray p=a.getJSONArray(i);points.add(new Pt((float)p.getDouble(0),(float)p.getDouble(1),(float)p.getDouble(2)));}}JSONObject json()throws JSONException{JSONArray a=new JSONArray();for(Pt p:points)a.put(new JSONArray().put((double)p.x).put((double)p.y).put((double)p.p));return new JSONObject().put("c",color).put("w",(double)width).put("e",erase).put("p",a);}}
