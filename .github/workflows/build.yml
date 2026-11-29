@@ -44,7 +44,7 @@ jobs:
         env:
           YIBI_VERSION_CODE: ${{ github.run_number }}
           YIBI_VERSION_NAME: 1.0.${{ github.run_number }}
-        run: gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --no-daemon --stacktrace
+        run: gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --no-daemon --stacktrace
       - name: Verify signed APK
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/app-debug.apk.signing.txt
@@ -56,6 +56,33 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk
           cd app/build/outputs/apk/debug
           sha256sum app-debug.apk > app-debug.apk.sha256
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify writing and reset dialogs on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          profile: pixel_7_pro
+          emulator-boot-timeout: 300
+          disable-animations: true
+          script: |
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            mkdir -p app/build/reports/smoke
+            adb shell am instrument -w -r com.yibi.practice.test/com.yibi.practice.PracticeSmokeRunner | tee app/build/reports/smoke/result.txt
+            grep -q 'YIBI_SMOKE_PASSED=4' app/build/reports/smoke/result.txt
+      - name: Upload emulator test result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-emulator-smoke-result
+          path: app/build/reports/smoke/
+          if-no-files-found: ignore
       - name: Upload lint reports
         if: always()
         uses: actions/upload-artifact@v4

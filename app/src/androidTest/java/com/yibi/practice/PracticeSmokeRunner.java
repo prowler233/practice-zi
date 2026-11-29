@@ -1,0 +1,133 @@
+package com.yibi.practice;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Intent;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/** Runs only in the isolated CI emulator. No production data is used. */
+public final class PracticeSmokeRunner extends Instrumentation {
+    private MainActivity activity;
+    private int passed;
+    private static final String STROKE="[{\"c\":-13617615,\"w\":8,\"e\":false,\"p\":[[300,300,1],[400,400,1]]}]";
+    @Override public void onCreate(Bundle arguments){super.onCreate(arguments);start();}
+    @Override public void onStart(){
+        Bundle result=new Bundle();
+        try {
+            Intent intent=new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity=(MainActivity)startActivitySync(intent);
+            waitForIdleSync();
+            require(activity.sheet.getWidth()>0,"Canvas was not laid out");
+            onMain(()->{activity.pressure=false;activity.sheet.resetZoom();});
+            testRawSamplesAndPendingPage();
+            testConfirmationAndPageReset();
+            testBookAndAllReset();
+            testWriteAgainAndCancelledEraser();
+            result.putString("stream","YIBI_SMOKE_PASSED="+passed+"\n");
+            finish(Activity.RESULT_OK,result);
+        } catch(Throwable error) {
+            result.putString("stream","YIBI_SMOKE_FAILED: "+android.util.Log.getStackTraceString(error));
+            finish(Activity.RESULT_CANCELED,result);
+        }
+    }
+    private void require(boolean value,String message){if(!value)throw new AssertionError(message);}
+    private void onMain(Runnable action){runOnMainSync(action);}
+    private void drain() throws Exception {activity.io.submit(()->{}).get(10,TimeUnit.SECONDS);waitForIdleSync();}
+    private String read(File file) throws Exception {return new String(java.nio.file.Files.readAllBytes(file.toPath()),StandardCharsets.UTF_8);}
+    private void write(File file,String data) throws Exception {activity.atomic(file,data.getBytes(StandardCharsets.UTF_8));}
+    private MotionEvent event(int action,float x,float y){
+        MotionEvent.PointerProperties property=new MotionEvent.PointerProperties();property.id=0;property.toolType=MotionEvent.TOOL_TYPE_STYLUS;
+        MotionEvent.PointerCoords point=new MotionEvent.PointerCoords();point.x=x;point.y=y;point.pressure=.5f;point.size=.1f;
+        long now=SystemClock.uptimeMillis();
+        return MotionEvent.obtain(now,now,action,1,new MotionEvent.PointerProperties[]{property},new MotionEvent.PointerCoords[]{point},0,0,1,1,0,0,InputDevice.SOURCE_STYLUS,0);
+    }
+    private void touch(int action,float fraction){
+        MotionEvent motion=event(action,activity.sheet.left()+activity.sheet.side()*fraction,activity.sheet.top()+activity.sheet.side()*fraction);
+        activity.sheet.onTouchEvent(motion);motion.recycle();
+    }
+    private void stroke(){touch(MotionEvent.ACTION_DOWN,.25f);touch(MotionEvent.ACTION_MOVE,.3f);touch(MotionEvent.ACTION_UP,.35f);}
+    private void testRawSamplesAndPendingPage() throws Exception {
+        onMain(this::stroke);
+        require(activity.sheet.strokes.size()==1,"Pen stroke not committed");
+        MainActivity.Stroke stroke=activity.sheet.strokes.get(0);
+        require(stroke.points.size()==3,"Real samples were dropped or invented");
+        for(int i=0;i<3;i++){
+            float expected=(.25f+i*.05f)*MainActivity.Sheet.N;
+            require(Math.abs(stroke.points.get(i).x-expected)<.01f,"Sample x was altered");
+            require(Math.abs(stroke.points.get(i).y-expected)<.01f,"Sample y was altered");
+            require(stroke.points.get(i).p==1,"Constant-width practice mode changed width");
+        }
+        CountDownLatch blocked=new CountDownLatch(1),release=new CountDownLatch(1);
+        activity.io.execute(()->{blocked.countDown();try{release.await(10,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}});
+        require(blocked.await(5,TimeUnit.SECONDS),"Worker blocker did not start");
+        try {onMain(()->{activity.markDirty();activity.saveInk();activity.move(1);activity.move(0);require(activity.sheet.strokes.size()==1,"Quick page switch lost pending ink");});}
+        finally {release.countDown();}
+        drain();require(!read(activity.pageFile()).equals("[]"),"Pending ink was not persisted");passed++;
+    }
+    private AccessibilityNodeInfo node(String text) {
+        AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+        if(root==null)return null;
+        for(AccessibilityNodeInfo item:root.findAccessibilityNodeInfosByText(text))
+            if(text.contentEquals(item.getText()==null?"":item.getText()))return item;
+        return null;
+    }
+    private AccessibilityNodeInfo waitNode(String text) {
+        long deadline=SystemClock.uptimeMillis()+5000;
+        while(SystemClock.uptimeMillis()<deadline){AccessibilityNodeInfo item=node(text);if(item!=null)return item;SystemClock.sleep(50);}
+        throw new AssertionError("Missing UI control: "+text);
+    }
+    private void click(String text){require(waitNode(text).performAction(AccessibilityNodeInfo.ACTION_CLICK),"Could not click "+text);waitForIdleSync();}
+    private void acceptReset(int scope) throws Exception {
+        onMain(()->activity.confirmReset(scope));waitForIdleSync();
+        require(!waitNode("确认重置").isEnabled(),"Confirmation did not block rapid double taps");
+        SystemClock.sleep(800);click("确认重置");drain();
+        require(!activity.resetting,"Reset did not finish");
+    }
+    private void testConfirmationAndPageReset() throws Exception {
+        File current=activity.pageFile(),next=new File(activity.inkDir,"basic_0_6_1.json"),otherMode=new File(activity.inkDir,"basic_1_4_0.json");
+        write(next,STROKE);write(otherMode,STROKE);
+        String before=read(current);
+        onMain(()->activity.showReset());waitForIdleSync();
+        require(read(current).equals(before),"Opening reset selector changed data");
+        click("当前页");waitNode("确认重置");click("取消");
+        require(read(current).equals(before),"Cancelling confirmation changed ink");
+        acceptReset(PracticeReset.PAGE);
+        require(read(current).equals("[]"),"Current page was not reset");
+        require(read(next).equals(STROKE)&&read(otherMode).equals(STROKE),"Page reset changed another page or mode");
+        require(activity.sheet.strokes.isEmpty()&&activity.sheet.future.isEmpty(),"Reset left undo/redo ink in memory");passed++;
+    }
+    private void testBookAndAllReset() throws Exception {
+        File other=new File(activity.inkDir,"luo_0_6_0.json"),source=new File(activity.libraryDir,"smoke-source.data");
+        write(other,STROKE);write(source,"preserve imported source");
+        acceptReset(PracticeReset.BOOK);
+        require(read(new File(activity.inkDir,"basic_1_4_0.json")).equals("[]"),"Book reset skipped another mode");
+        require(read(other).equals(STROKE),"Book reset changed another book");
+        acceptReset(PracticeReset.ALL);
+        require(read(other).equals("[]"),"All reset skipped another book");
+        require(read(source).equals("preserve imported source"),"Reset deleted an imported source");
+        require(activity.page==0,"Full reset did not return to first page");passed++;
+    }
+    private void testWriteAgainAndCancelledEraser() throws Exception {
+        onMain(()->{activity.eraser=false;stroke();activity.saveInk();});drain();
+        require(activity.sheet.strokes.size()==1&&!read(activity.pageFile()).equals("[]"),"Cannot practice after reset");
+        onMain(()->{
+            int x=Math.round(.3f*MainActivity.Sheet.N);
+            int original=activity.sheet.ink.getPixel(x,x);
+            require(Color.alpha(original)>0,"Committed pen stroke is invisible");
+            activity.eraser=true;touch(MotionEvent.ACTION_DOWN,.3f);
+            require(Color.alpha(activity.sheet.ink.getPixel(x,x))==0,"Eraser did not erase live ink");
+            touch(MotionEvent.ACTION_CANCEL,.3f);
+            require(activity.sheet.ink.getPixel(x,x)==original,"Cancelled eraser permanently changed ink");
+            require(activity.sheet.strokes.size()==1,"Cancelled eraser was saved");activity.eraser=false;
+        });passed++;
+    }
+}
