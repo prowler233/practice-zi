@@ -75,7 +75,7 @@ jobs:
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             mkdir -p app/build/reports/smoke
             adb shell am instrument -w -r com.yibi.practice.test/com.yibi.practice.PracticeSmokeRunner | tee app/build/reports/smoke/result.txt
-            grep -q 'YIBI_SMOKE_PASSED=4' app/build/reports/smoke/result.txt
+            grep -q 'YIBI_SMOKE_PASSED=5' app/build/reports/smoke/result.txt
       - name: Upload emulator test result
         if: always()
         uses: actions/upload-artifact@v4

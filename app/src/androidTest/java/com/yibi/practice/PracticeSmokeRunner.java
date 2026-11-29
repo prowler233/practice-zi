@@ -28,6 +28,7 @@ public final class PracticeSmokeRunner extends Instrumentation {
             waitForIdleSync();
             require(activity.sheet.getWidth()>0,"Canvas was not laid out");
             onMain(()->{activity.pressure=false;activity.sheet.resetZoom();});
+            testFontOptions();
             testRawSamplesAndPendingPage();
             testConfirmationAndPageReset();
             testBookAndAllReset();
@@ -55,6 +56,16 @@ public final class PracticeSmokeRunner extends Instrumentation {
         activity.sheet.onTouchEvent(motion);motion.recycle();
     }
     private void stroke(){touch(MotionEvent.ACTION_DOWN,.25f);touch(MotionEvent.ACTION_MOVE,.3f);touch(MotionEvent.ACTION_UP,.35f);}
+    private void testFontOptions() {
+        onMain(()->activity.showFonts());waitForIdleSync();
+        waitNode("田英章硬笔楷书 · 待导入");
+        waitNode("方正硬笔楷书 · 待导入");
+        waitNode("庞中华硬笔楷书 · 待导入");
+        require(!activity.fontFile("tianyingzhang").equals(activity.fontFile("founder")),"Font slots share a file");
+        require(!activity.fontFile("founder").equals(activity.fontFile("pangzhonghua")),"Font slots share a file");
+        String selected=activity.selectedFont;click("取消");
+        require(selected.equals(activity.selectedFont),"Cancelling font chooser changed the font");passed++;
+    }
     private void testRawSamplesAndPendingPage() throws Exception {
         onMain(this::stroke);
         require(activity.sheet.strokes.size()==1,"Pen stroke not committed");
