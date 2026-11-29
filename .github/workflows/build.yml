@@ -5,7 +5,7 @@ on:
     branches: [main, master]
 jobs:
   apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -13,7 +13,9 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
-      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+          log-accepted-android-sdk-licenses: false
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
@@ -21,8 +23,9 @@ jobs:
         run: |
           curl --fail --location --retry 3 https://raw.githubusercontent.com/lxgw/LxgwWenKai/main/fonts/TTF/LXGWWenKai-Regular.ttf -o app/src/main/assets/practice-font.ttf
           curl --fail --location --retry 3 https://raw.githubusercontent.com/lxgw/LxgwWenKai/main/OFL.txt -o app/src/main/assets/FONT-OFL.txt
-      - run: gradle :app:assembleDebug --no-daemon
+      - run: gradle :app:assembleDebug :app:lintDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: yibi-android-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
