@@ -18,10 +18,24 @@ import java.util.concurrent.TimeUnit;
 public final class PracticeSmokeRunner extends Instrumentation {
     private MainActivity activity;
     private int passed;
+    private final java.util.concurrent.atomic.AtomicBoolean completed=new java.util.concurrent.atomic.AtomicBoolean();
+    private java.util.Timer watchdog;
+    private void complete(int code,Bundle result){
+        if(completed.compareAndSet(false,true)){if(watchdog!=null)watchdog.cancel();finish(code,result);}
+    }
     private static final String STROKE="[{\"c\":-13617615,\"w\":8,\"e\":false,\"p\":[[300,300,1],[400,400,1]]}]";
     @Override public void onCreate(Bundle arguments){super.onCreate(arguments);start();}
     @Override public void onStart(){
         Bundle result=new Bundle();
+        watchdog=new java.util.Timer("practice-smoke-timeout",true);
+        watchdog.schedule(new java.util.TimerTask(){public void run(){
+            Bundle failure=new Bundle();StringBuilder trace=new StringBuilder("YIBI_SMOKE_FAILED: test timeout\n");
+            for(java.util.Map.Entry<Thread,StackTraceElement[]> item:Thread.getAllStackTraces().entrySet()){
+                trace.append(item.getKey().getName()).append('\n');
+                for(StackTraceElement frame:item.getValue())trace.append("  ").append(frame).append('\n');
+            }
+            failure.putString("stream",trace.toString());complete(Activity.RESULT_CANCELED,failure);
+        }},120000);
         try {
             Intent intent=new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity=(MainActivity)startActivitySync(intent);
@@ -34,10 +48,10 @@ public final class PracticeSmokeRunner extends Instrumentation {
             testBookAndAllReset();
             testWriteAgainAndCancelledEraser();
             result.putString("stream","YIBI_SMOKE_PASSED="+passed+"\n");
-            finish(Activity.RESULT_OK,result);
+            complete(Activity.RESULT_OK,result);
         } catch(Throwable error) {
             result.putString("stream","YIBI_SMOKE_FAILED: "+android.util.Log.getStackTraceString(error));
-            finish(Activity.RESULT_CANCELED,result);
+            complete(Activity.RESULT_CANCELED,result);
         }
     }
     private void require(boolean value,String message){if(!value)throw new AssertionError(message);}
