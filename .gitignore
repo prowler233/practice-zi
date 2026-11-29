@@ -5,3 +5,9 @@ local.properties
 *.iml
 app/src/main/assets/practice-font.ttf
 app/src/main/assets/FONT-OFL.txt
+
+# Private signing material and device backups
+*.keystore
+*.jks
+*.keystore.base64
+yibi-backups/
