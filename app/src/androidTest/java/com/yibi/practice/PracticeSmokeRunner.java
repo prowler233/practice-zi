@@ -56,7 +56,7 @@ public final class PracticeSmokeRunner extends Instrumentation {
         activity.sheet.onTouchEvent(motion);motion.recycle();
     }
     private void stroke(){touch(MotionEvent.ACTION_DOWN,.25f);touch(MotionEvent.ACTION_MOVE,.3f);touch(MotionEvent.ACTION_UP,.35f);}
-    private void testFontOptions() {
+    private void testFontOptions() throws Exception {
         onMain(()->activity.showFonts());waitForIdleSync();
         waitNode("田英章硬笔楷书 · 待导入");
         waitNode("方正硬笔楷书 · 待导入");
@@ -64,7 +64,25 @@ public final class PracticeSmokeRunner extends Instrumentation {
         require(!activity.fontFile("tianyingzhang").equals(activity.fontFile("founder")),"Font slots share a file");
         require(!activity.fontFile("founder").equals(activity.fontFile("pangzhonghua")),"Font slots share a file");
         String selected=activity.selectedFont;click("取消");
-        require(selected.equals(activity.selectedFont),"Cancelling font chooser changed the font");passed++;
+        require(selected.equals(activity.selectedFont),"Cancelling font chooser changed the font");
+        File bad=new File(activity.getCacheDir(),"not-a-font.ttf");write(bad,"invalid font");
+        boolean rejected=false;try{activity.readFont(bad);}catch(java.io.IOException expected){rejected=true;}
+        require(rejected,"Invalid font silently fell back to a system font");
+        // Reuse the bundled font only as an isolated storage/import fixture.
+        // These imported fixture files are never shipped in the APK.
+        File fixture=new File(activity.getCacheDir(),"font-fixture.ttf");
+        try(java.io.InputStream input=activity.getAssets().open("practice-font.ttf");java.io.OutputStream output=new java.io.FileOutputStream(fixture)){
+            byte[] buffer=new byte[65536];int length;while((length=input.read(buffer))!=-1)output.write(buffer,0,length);
+        }
+        for(String id:new String[]{"tianyingzhang","founder","pangzhonghua"}){
+            onMain(()->{activity.pendingFontSlot=id;activity.onActivityResult(MainActivity.FONT,Activity.RESULT_OK,new Intent().setData(android.net.Uri.fromFile(fixture)));});
+            drain();
+            require(activity.fontFile(id).isFile(),"Font import was not saved in its own slot: "+id);
+            require(activity.selectedFont.equals(id),"Imported font was not selected: "+id);
+            onMain(()->activity.loadFont());
+            require(activity.selectedFont.equals(id),"Selected font was not restored: "+id);
+        }
+        onMain(()->activity.selectFont(selected));passed++;
     }
     private void testRawSamplesAndPendingPage() throws Exception {
         onMain(this::stroke);
@@ -96,7 +114,19 @@ public final class PracticeSmokeRunner extends Instrumentation {
         while(SystemClock.uptimeMillis()<deadline){AccessibilityNodeInfo item=node(text);if(item!=null)return item;SystemClock.sleep(50);}
         throw new AssertionError("Missing UI control: "+text);
     }
-    private void click(String text){require(waitNode(text).performAction(AccessibilityNodeInfo.ACTION_CLICK),"Could not click "+text);waitForIdleSync();}
+    private void click(String text){
+        AccessibilityNodeInfo target=waitNode(text);
+        if(!target.performAction(AccessibilityNodeInfo.ACTION_CLICK)){
+            android.graphics.Rect bounds=new android.graphics.Rect();target.getBoundsInScreen(bounds);
+            require(!bounds.isEmpty(),"No clickable bounds for "+text);
+            long now=SystemClock.uptimeMillis();
+            MotionEvent down=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,bounds.centerX(),bounds.centerY(),0);
+            MotionEvent up=MotionEvent.obtain(now,now+20,MotionEvent.ACTION_UP,bounds.centerX(),bounds.centerY(),0);
+            down.setSource(InputDevice.SOURCE_TOUCHSCREEN);up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            sendPointerSync(down);sendPointerSync(up);down.recycle();up.recycle();
+        }
+        waitForIdleSync();
+    }
     private void acceptReset(int scope) throws Exception {
         onMain(()->activity.confirmReset(scope));waitForIdleSync();
         require(!waitNode("确认重置").isEnabled(),"Confirmation did not block rapid double taps");
@@ -125,7 +155,9 @@ public final class PracticeSmokeRunner extends Instrumentation {
         acceptReset(PracticeReset.ALL);
         require(read(other).equals("[]"),"All reset skipped another book");
         require(read(source).equals("preserve imported source"),"Reset deleted an imported source");
-        require(activity.page==0,"Full reset did not return to first page");passed++;
+        require(activity.page==0,"Full reset did not return to first page");
+        for(String id:new String[]{"tianyingzhang","founder","pangzhonghua"})require(activity.fontFile(id).isFile(),"All reset deleted imported font: "+id);
+        passed++;
     }
     private void testWriteAgainAndCancelledEraser() throws Exception {
         onMain(()->{activity.eraser=false;stroke();activity.saveInk();});drain();

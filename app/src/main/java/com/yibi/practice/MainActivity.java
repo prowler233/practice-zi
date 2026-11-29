@@ -61,6 +61,11 @@ public final class MainActivity extends Activity {
         return id.equals("custom")?new File(getFilesDir(),"custom-font.ttf")
             :new File(new File(getFilesDir(),"fonts"),id+".ttf");
     }
+    Typeface readFont(File file) throws IOException {
+        Typeface loaded=new Typeface.Builder(file).build();
+        if(loaded==null)throw new IOException("文件不是有效的 TTF/OTF 字体");
+        return loaded;
+    }
     int fontIndex(String id) {
         for(int i=0;i<FONT_IDS.length;i++)if(FONT_IDS[i].equals(id))return i;
         return 0;
@@ -71,7 +76,7 @@ public final class MainActivity extends Activity {
         try {
             if(selectedFont.equals("system"))practiceFont=Typeface.create("sans-serif",Typeface.NORMAL);
             else if(selectedFont.equals("wenkai"))practiceFont=Typeface.createFromAsset(getAssets(),"practice-font.ttf");
-            else practiceFont=Typeface.createFromFile(fontFile(selectedFont));
+            else practiceFont=readFont(fontFile(selectedFont));
             fontLabel=FONT_NAMES[fontIndex(selectedFont)];
         } catch(Exception error) {
             // Missing named fonts are never silently labelled as that font.
@@ -243,7 +248,7 @@ public final class MainActivity extends Activity {
     void pick(int req,String[] mime){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime.length==1?mime[0]:"*/*");if(mime.length>1)i.putExtra(Intent.EXTRA_MIME_TYPES,mime);try{startActivityForResult(i,req);}catch(Exception e){toast("没有可用的文件选择器");}}
     String displayName(Uri u){try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return c.getString(0);}catch(Exception ignored){}return "字帖";}
     void copyUri(Uri u,File dest,long limit) throws IOException {try(InputStream in=getContentResolver().openInputStream(u);OutputStream out=new FileOutputStream(dest)){if(in==null)throw new IOException("无法读取文件");byte[] b=new byte[65536];long total=0;int n;while((n=in.read(b))!=-1){total+=n;if(total>limit)throw new IOException("文件超过大小限制");out.write(b,0,n);}}}
-    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri u=data.getData();if(req==EXPORT){writeExport(u);return;}if(req!=FONT&&req!=IMPORT)return;String name=displayName(u), mime=getContentResolver().getType(u);if(mime==null)mime="";final String type=mime;final String fontSlot=pendingFontSlot;ProgressDialog dialog=ProgressDialog.show(this,"导入","正在读取本地文件…",true,false);io.submit(()->{File tmp=null,dest=null;try{tmp=File.createTempFile("import-",".tmp",getCacheDir());copyUri(u,tmp,req==FONT?64L*1024*1024:150L*1024*1024);if(req==FONT){Typeface.createFromFile(tmp);File f=fontFile(fontSlot);File parent=f.getParentFile();if(parent!=null&&!parent.isDirectory()&&!parent.mkdirs())throw new IOException("无法创建字体目录");atomic(f,readAll(new FileInputStream(tmp),64*1024*1024));runOnUiThread(()->{dialog.dismiss();selectFont(fontSlot);toast("已启用"+fontLabel);});return;}
+    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri u=data.getData();if(req==EXPORT){writeExport(u);return;}if(req!=FONT&&req!=IMPORT)return;String name=displayName(u), mime=getContentResolver().getType(u);if(mime==null)mime="";final String type=mime;final String fontSlot=pendingFontSlot;ProgressDialog dialog=ProgressDialog.show(this,"导入","正在读取本地文件…",true,false);io.submit(()->{File tmp=null,dest=null;try{tmp=File.createTempFile("import-",".tmp",getCacheDir());copyUri(u,tmp,req==FONT?64L*1024*1024:150L*1024*1024);if(req==FONT){readFont(tmp);File f=fontFile(fontSlot);File parent=f.getParentFile();if(parent!=null&&!parent.isDirectory()&&!parent.mkdirs())throw new IOException("无法创建字体目录");atomic(f,readAll(new FileInputStream(tmp),64*1024*1024));runOnUiThread(()->{dialog.dismiss();selectFont(fontSlot);toast("已启用"+fontLabel);});return;}
         String low=name.toLowerCase(Locale.ROOT), kind;int pages=1;String text="";if(type.equals("application/pdf")||low.endsWith(".pdf")){kind="pdf";try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(tmp,ParcelFileDescriptor.MODE_READ_ONLY);PdfRenderer pdf=new PdfRenderer(fd)){pages=pdf.getPageCount();if(pages<1)throw new IOException("空 PDF");}}else if(type.startsWith("image/")||low.matches(".*\\.(png|jpe?g|webp|bmp|gif|heic|heif)$")){kind="image";Bitmap test=decodeImage(tmp);if(test==null)throw new IOException("图片格式不受支持");test.recycle();}else if(type.startsWith("text/")||low.endsWith(".txt")){kind="text";byte[] raw=readAll(new FileInputStream(tmp),2*1024*1024);try{text=StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw)).toString();}catch(java.nio.charset.CharacterCodingException e){text=new String(raw,java.nio.charset.Charset.forName("GB18030"));}}else throw new IOException("请选择 TXT、PDF 或图片");Book b=newBook(name.replaceFirst("\\.[^.]+$",""),kind,text,pages);if(kind.equals("text")&&b.chars.length==0)throw new IOException("文件中没有汉字");if(!kind.equals("text")){dest=new File(libraryDir,b.id+".data");try(InputStream in=new FileInputStream(tmp);OutputStream out=new FileOutputStream(dest)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);}}final File committed=dest;runOnUiThread(()->{dialog.dismiss();try{register(b);}catch(Exception e){if(committed!=null)committed.delete();toast("保存失败："+e.getMessage());}});
     }catch(Exception e){if(dest!=null)dest.delete();runOnUiThread(()->{dialog.dismiss();toast("导入失败："+e.getMessage());});}finally{if(tmp!=null)tmp.delete();}});}
     Bitmap exportBitmap;
