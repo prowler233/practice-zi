@@ -47,6 +47,8 @@ public final class PracticeSmokeRunner extends Instrumentation {
             testConfirmationAndPageReset();
             testBookAndAllReset();
             testWriteAgainAndCancelledEraser();
+            testCellReset();
+            testBookSettingsAndReference();
             result.putString("stream","YIBI_SMOKE_PASSED="+passed+"\n");
             complete(Activity.RESULT_OK,result);
         } catch(Throwable error) {
@@ -146,7 +148,7 @@ public final class PracticeSmokeRunner extends Instrumentation {
         onMain(()->{
             require(activity.resetChooser.isShowing(),"Reset scope chooser did not open");
             android.widget.ListView options=activity.resetChooser.getListView();
-            options.performItemClick(options.getChildAt(0),0,options.getAdapter().getItemId(0));
+            options.performItemClick(options.getChildAt(1),1,options.getAdapter().getItemId(1));
         });
         waitForIdleSync();
         onMain(()->{
@@ -186,4 +188,48 @@ public final class PracticeSmokeRunner extends Instrumentation {
             require(activity.sheet.strokes.size()==1,"Cancelled eraser was saved");activity.eraser=false;
         });passed++;
     }
+    private void testCellReset() throws Exception {
+        onMain(()->{
+            activity.changeLayout(0,6);activity.sheet.strokes.clear();activity.sheet.future.clear();
+            MainActivity.Stroke across=new MainActivity.Stroke(MainActivity.INK,8,false);
+            across.points.add(new MainActivity.Pt(100,100,1));across.points.add(new MainActivity.Pt(500,100,1));
+            activity.sheet.strokes.add(across);activity.sheet.rebuildInk();activity.markDirty();
+            activity.beginCellReset();activity.confirmCellReset(0);
+            require(!activity.resetConfirmation.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled(),"Cell reset lacks rapid-tap protection");
+            activity.resetConfirmation.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            require(Color.alpha(activity.sheet.ink.getPixel(100,100))>0,"Cancelling erased a cell");
+            activity.beginCellReset();activity.confirmCellReset(0);
+        });
+        SystemClock.sleep(800);
+        onMain(()->activity.resetConfirmation.getButton(AlertDialog.BUTTON_POSITIVE).performClick());drain();
+        onMain(()->{
+            require(Color.alpha(activity.sheet.ink.getPixel(100,100))==0,"Selected cell was not erased");
+            require(Color.alpha(activity.sheet.ink.getPixel(400,100))>0,"Cross-cell stroke was erased outside selected cell");
+            activity.loadPage();
+            require(Color.alpha(activity.sheet.ink.getPixel(100,100))==0,"Cell reset was not persisted");
+            require(Color.alpha(activity.sheet.ink.getPixel(400,100))>0,"Persisted cell reset changed other cells");
+            activity.sheet.future.add(activity.sheet.strokes.remove(activity.sheet.strokes.size()-1));activity.sheet.rebuildInk();
+            require(Color.alpha(activity.sheet.ink.getPixel(100,100))>0,"Cell reset cannot be undone");
+            activity.redo.performClick();
+            require(Color.alpha(activity.sheet.ink.getPixel(100,100))==0,"Cell reset cannot be redone");
+        });drain();passed++;
+    }
+    private void testBookSettingsAndReference() throws Exception {
+        onMain(()->{
+            MainActivity.Book first=activity.book,second=activity.books.get(1);
+            activity.changeLayout(1,4);activity.grid=1;activity.opacity=50;activity.selectFont("system");activity.savePrefs();
+            activity.switchBook(second);activity.changeLayout(0,8);activity.grid=2;activity.opacity=20;activity.selectFont("wenkai");activity.savePrefs();
+            activity.switchBook(first);
+            require(activity.cols==4&&activity.mode==1&&activity.grid==1&&activity.opacity==50&&activity.selectedFont.equals("system"),"First book lost its settings");
+            String ink=activity.sheet.strokes.toString();
+            activity.referenceVisible=true;activity.sheet.rebuildGuide();android.graphics.Bitmap before=activity.sheet.guide.copy(android.graphics.Bitmap.Config.ARGB_8888,false);
+            activity.toggleReference();
+            require(!before.sameAs(activity.sheet.guide),"Hiding reference did not change guide");before.recycle();
+            require(ink.equals(activity.sheet.strokes.toString()),"Reference toggle changed ink");
+            activity.switchBook(second);
+            require(activity.cols==8&&activity.mode==0&&activity.grid==2&&activity.opacity==20&&activity.selectedFont.equals("wenkai"),"Second book inherited first book settings");
+            activity.switchBook(first);require(!activity.referenceVisible,"Reference visibility was not remembered per book");
+        });passed++;
+    }
+
 }

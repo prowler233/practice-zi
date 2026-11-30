@@ -26,8 +26,10 @@ bash scripts/backup-data.sh
 需要 JDK 的 `keytool`。Ubuntu/WSL 缺少时可先安装 `openjdk-17-jdk-headless`。
 
 ```bash
-bash scripts/create-signing-key.sh
+bash scripts/create-signing-key.sh --upload
 ```
+
+`--upload` 需要已安装并登录 GitHub CLI（`gh auth login`）。它会生成或复用密钥，保存到仓库的 Actions Secret，然后触发构建。仅生成文件、不上传时，省略 `--upload`。
 
 默认目录：`~/.local/share/yibi-signing/`。脚本遇到已有密钥会复用，不会覆盖。请备份整个目录，不要提交到 Git，也不要在聊天中发送密钥内容。此为 Android 标准调试签名格式，密码与别名采用调试构建约定；真正用于更新身份的是随机生成的私钥，必须保密和长期保存。
 
@@ -46,7 +48,7 @@ gh secret set YIBI_DEBUG_KEYSTORE_BASE64 --repo prowler233/practice-zi < ~/.loca
 
 GitHub 连接器不能直接创建 Secrets；密钥必须由你通过 GitHub 设置页或已授权的本机 CLI 保存。无需把密钥交给聊天。
 
-之后手动运行 Build Android APK，或推送代码触发。已配置密钥时，构建产物名称为 `yibi-android-apk-fixed`；未配置时明确标为 `yibi-android-apk-temporary` 并在日志警告。不要把 temporary 包当作可以稳定覆盖安装的版本。
+之后手动运行 Build Android APK，或推送代码触发。构建产物名称固定为 `yibi-android-apk-fixed`。未配置密钥时会在编译检查后明确失败，不再生成临时签名 APK。
 
 每次构建先恢复同一密钥，再构建 APK，并比较 APK 证书与密钥证书的 SHA-256。构建编号用作递增 versionCode，版本名为 1.0.构建编号。包内旁附 `app-debug.apk.signing.txt`，可比较两次 fixed 构建的证书摘要是否完全相同。以后保留相同 Secret、包名以及兼容的数据格式，使用新版 fixed APK 覆盖安装。
 

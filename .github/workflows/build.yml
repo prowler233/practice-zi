@@ -25,23 +25,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Restore persistent signing key
-        id: signing
-        env:
-          YIBI_DEBUG_KEYSTORE_BASE64: ${{ secrets.YIBI_DEBUG_KEYSTORE_BASE64 }}
-        run: |
-          YIBI_KEYSTORE_PATH="$RUNNER_TEMP/yibi-debug.keystore"
-          echo "YIBI_KEYSTORE_PATH=$YIBI_KEYSTORE_PATH" >> "$GITHUB_ENV"
-          if [[ -z "$YIBI_DEBUG_KEYSTORE_BASE64" ]]; then
-            echo "::warning::Fixed signing key is not configured. This APK uses a temporary key and cannot be relied on for future in-place updates."
-            keytool -genkeypair -noprompt -keystore "$YIBI_KEYSTORE_PATH" -storetype JKS -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-            echo "mode=temporary" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          printf '%s' "$YIBI_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$YIBI_KEYSTORE_PATH"
-          chmod 600 "$YIBI_KEYSTORE_PATH"
-          keytool -list -keystore "$YIBI_KEYSTORE_PATH" -storepass android -alias androiddebugkey > /dev/null
-          echo "mode=fixed" >> "$GITHUB_OUTPUT"
       - name: Fetch open source practice font
         run: |
           curl --fail --location --retry 3 https://raw.githubusercontent.com/lxgw/LxgwWenKai/main/fonts/TTF/LXGWWenKai-Regular.ttf -o app/src/main/assets/practice-font.ttf
@@ -50,7 +33,27 @@ jobs:
         env:
           YIBI_VERSION_CODE: ${{ github.run_number }}
           YIBI_VERSION_NAME: 1.0.${{ github.run_number }}
-        run: gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --no-daemon --stacktrace
+        run: gradle :app:testDebugUnitTest :app:compileDebugAndroidTestJavaWithJavac :app:lintDebug --no-daemon --stacktrace
+      - name: Restore persistent signing key
+        id: signing
+        env:
+          YIBI_DEBUG_KEYSTORE_BASE64: ${{ secrets.YIBI_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          YIBI_KEYSTORE_PATH="$RUNNER_TEMP/yibi-debug.keystore"
+          echo "YIBI_KEYSTORE_PATH=$YIBI_KEYSTORE_PATH" >> "$GITHUB_ENV"
+          if [[ -z "$YIBI_DEBUG_KEYSTORE_BASE64" ]]; then
+            echo "::error::Configure YIBI_DEBUG_KEYSTORE_BASE64 in repository Actions Secrets. Temporary signing is disabled; run scripts/create-signing-key.sh --upload on your computer."
+            exit 1
+          fi
+          printf '%s' "$YIBI_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$YIBI_KEYSTORE_PATH"
+          chmod 600 "$YIBI_KEYSTORE_PATH"
+          keytool -list -keystore "$YIBI_KEYSTORE_PATH" -storepass android -alias androiddebugkey > /dev/null
+          echo "mode=fixed" >> "$GITHUB_OUTPUT"
+      - name: Build APK with fixed signing key
+        env:
+          YIBI_VERSION_CODE: ${{ github.run_number }}
+          YIBI_VERSION_NAME: 1.0.${{ github.run_number }}
+        run: gradle :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
       - name: Verify signed APK
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/app-debug.apk.signing.txt
@@ -86,7 +89,7 @@ jobs:
             adb logcat -c
             adb shell am instrument -w -r com.yibi.practice.test/com.yibi.practice.PracticeSmokeRunner | tee app/build/reports/smoke/result.txt
             adb logcat -d -v threadtime > app/build/reports/smoke/logcat.txt
-            grep -q 'YIBI_SMOKE_PASSED=5' app/build/reports/smoke/result.txt
+            grep -q 'YIBI_SMOKE_PASSED=7' app/build/reports/smoke/result.txt
       - name: Upload emulator test result
         if: always()
         uses: actions/upload-artifact@v4
