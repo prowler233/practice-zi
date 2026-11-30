@@ -89,7 +89,7 @@ jobs:
             adb logcat -c
             adb shell am instrument -w -r com.yibi.practice.test/com.yibi.practice.PracticeSmokeRunner | tee app/build/reports/smoke/result.txt
             adb logcat -d -v threadtime > app/build/reports/smoke/logcat.txt
-            grep -q 'YIBI_SMOKE_PASSED=7' app/build/reports/smoke/result.txt
+            grep -q 'YIBI_SMOKE_PASSED=8' app/build/reports/smoke/result.txt
       - name: Upload emulator test result
         if: always()
         uses: actions/upload-artifact@v4

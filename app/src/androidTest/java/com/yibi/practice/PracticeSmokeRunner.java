@@ -50,6 +50,7 @@ public final class PracticeSmokeRunner extends Instrumentation {
             testWriteAgainAndCancelledEraser();
             testCellReset();
             testBookSettingsAndReference();
+            testFontIsolationMigrationAndFullScreen();
             result.putString("stream","YIBI_SMOKE_PASSED="+passed+"\n");
             complete(Activity.RESULT_OK,result);
         } catch(Throwable error) {
@@ -93,9 +94,10 @@ public final class PracticeSmokeRunner extends Instrumentation {
             byte[] buffer=new byte[65536];int length;while((length=input.read(buffer))!=-1)output.write(buffer,0,length);
         }
         for(int index=0;index<3;index++){
-            final String name="测试字体"+index;
+            final String name="测试字体"+index;final String activeBefore=activity.selectedFont;
             onMain(()->activity.onActivityResult(MainActivity.FONT,Activity.RESULT_OK,new Intent().setData(android.net.Uri.fromFile(fixture))));drain();
-            final String id=activity.selectedFont;
+            require(activity.selectedFont.equals(activeBefore),"Import unexpectedly changed active font");
+            final String id=new java.util.ArrayList<>(activity.fontOptions().keySet()).get(activity.fontOptions().size()-1);
             require(id.startsWith("import_")&&!importedFontIds.contains(id),"Import overwrote an existing font identity");
             importedFontIds.add(id);
             require(activity.fontFile(id).isFile(),"Font was not imported before naming");
@@ -103,7 +105,7 @@ public final class PracticeSmokeRunner extends Instrumentation {
                 require(activity.fontNaming.isShowing(),"Post-import naming prompt was not shown");
                 ((android.widget.EditText)activity.fontNaming.findViewById(android.R.id.edit)).setText(name);
                 activity.fontNaming.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
-                require(name.equals(activity.fontLabel),"New name was not applied");
+                require(name.equals(activity.fontOptions().get(id)),"New name was not saved");activity.selectFont(id);require(name.equals(activity.fontLabel),"Selected font name was not applied");
                 activity.loadFont();require(activity.selectedFont.equals(id)&&name.equals(activity.fontLabel),"Named font was not restored");
             });
         }
@@ -220,8 +222,8 @@ public final class PracticeSmokeRunner extends Instrumentation {
     private void testBookSettingsAndReference() throws Exception {
         onMain(()->{
             MainActivity.Book first=activity.book,second=activity.books.get(1);
-            activity.changeLayout(1,4);activity.grid=1;activity.opacity=50;activity.selectFont("system");activity.savePrefs();
-            activity.switchBook(second);activity.changeLayout(0,8);activity.grid=2;activity.opacity=20;activity.selectFont("wenkai");activity.savePrefs();
+            activity.selectFont("system");activity.changeLayout(1,4);activity.grid=1;activity.opacity=50;activity.savePrefs();
+            activity.switchBook(second);activity.selectFont("wenkai");activity.changeLayout(0,8);activity.grid=2;activity.opacity=20;activity.savePrefs();
             activity.switchBook(first);
             require(activity.cols==4&&activity.mode==1&&activity.grid==1&&activity.opacity==50&&activity.selectedFont.equals("system"),"First book lost its settings");
             String ink=activity.sheet.strokes.toString();
@@ -233,6 +235,31 @@ public final class PracticeSmokeRunner extends Instrumentation {
             require(activity.cols==8&&activity.mode==0&&activity.grid==2&&activity.opacity==20&&activity.selectedFont.equals("wenkai"),"Second book inherited first book settings");
             activity.switchBook(first);require(!activity.referenceVisible,"Reference visibility was not remembered per book");
         });passed++;
+    }
+
+    private void testFontIsolationMigrationAndFullScreen() throws Exception {
+        onMain(()->{
+            try{activity.register(activity.newBook("独立字体测试","text","天地玄黄宇宙洪荒日月盈昃辰宿列张",1));}catch(Exception error){throw new RuntimeException(error);}
+            activity.selectFont("wenkai");activity.changeLayout(0,4);activity.grid=1;activity.opacity=33;activity.width=5;activity.savePrefs();stroke();activity.saveInk();
+            File first=activity.pageFile();activity.selectFont("system");
+            require(activity.sheet.strokes.isEmpty(),"Switching fonts displayed another font's ink");require(!first.equals(activity.pageFile()),"Fonts share a page file");
+            activity.changeLayout(0,4);activity.grid=2;activity.opacity=66;activity.width=3;activity.savePrefs();stroke();activity.saveInk();
+            activity.selectFont("wenkai");require(activity.sheet.strokes.size()==1&&activity.grid==1&&activity.opacity==33&&activity.width==5,"First font lost its ink or settings");
+            activity.selectFont("system");require(activity.sheet.strokes.size()==1&&activity.grid==2&&activity.opacity==66&&activity.width==3,"Second font lost its ink or settings");
+            activity.setFullScreen(true);require(activity.bar.getVisibility()==android.view.View.GONE&&activity.bottom.getVisibility()==android.view.View.GONE&&activity.exitFull.getVisibility()==android.view.View.VISIBLE,"Full screen leaves navigation chrome visible");activity.setFullScreen(false);
+        });drain();
+        onMain(()->{
+            try{
+                MainActivity.Book legacy=activity.newBook("升级测试","text","天地玄黄宇宙洪荒日月盈昃辰宿列张",1);activity.books.add(legacy);activity.persistBooks();
+                activity.atomic(new File(activity.inkDir,legacy.id+"_1_4_0.json"),STROKE.getBytes(StandardCharsets.UTF_8));
+                activity.prefs.edit().putString("book_"+legacy.id+"_font","system").putInt("book_"+legacy.id+"_mode",1).putInt("book_"+legacy.id+"_cols",4).putInt("book_"+legacy.id+"_grid",2).apply();
+                activity.switchBook(legacy);require(activity.sheet.strokes.size()==1&&activity.mode==1&&activity.cols==4&&activity.grid==2,"Upgrade did not restore legacy ink and settings");
+                activity.selectFont("wenkai");require(activity.sheet.strokes.isEmpty(),"Legacy ink leaked into a new font");
+                activity.selectFont("system");require(activity.sheet.strokes.size()==1,"Legacy ink disappeared after switching back");
+                activity.grid=3;activity.savePrefs();activity.migratePracticeSettings();activity.loadBookSettings();require(activity.grid==3,"Repeated migration overwrote newer settings");
+                require(activity.fontOptions().size()>=5,"Upgrade lost imported font catalog");
+            }catch(Exception error){throw new RuntimeException(error);}
+        });drain();passed++;
     }
 
 }
