@@ -29,11 +29,11 @@ public final class MainActivity extends Activity {
     final Handler handler=new Handler(Looper.getMainLooper());
     android.content.SharedPreferences prefs;
     Book book; int page=0, cols=6, mode=0, grid=0, opacity=27, color=INK; float width=4;
-    boolean penOnly=true, eraser=false, pressure=false, full=false, changing=false, resetting=false;
+    boolean penOnly=true, eraser=false, pressure=false, changing=false, resetting=false;
     boolean referenceVisible=true, selectingCell=false; int selectedCell=-1;
     Typeface practiceFont; LinearLayout root, bar, tools, bottom, sidebar, bookList; TextView title, counter, status;
     AlertDialog resetChooser,resetConfirmation,fontChooser,settingsDialog;
-    Button prev,next,undo,redo,pen,erase,reference; Spinner modeSpinner,gridSpinner,colsSpinner; Sheet sheet;
+    Button prev,next,undo,pen,erase; Spinner modeSpinner,gridSpinner,colsSpinner; CheckBox referenceToggle; Sheet sheet;
     Bitmap source; File inkDir, libraryDir; String fontLabel="系统字体（可导入楷体）"; boolean dirty=false;
     final Runnable deferredSave=()->saveInk();
     // Completed strokes are immutable. The UI keeps pending snapshots so a quick
@@ -199,7 +199,7 @@ public final class MainActivity extends Activity {
                 sheet.finishStroke();
                 float cell=(Sheet.N-56f)/cols,x=28+(cellIndex%cols)*cell,y=28+(cellIndex/cols)*cell;
                 Stroke clear=new Stroke(0,0,true);clear.clearRect=new float[]{x,y,x+cell,y+cell};
-                sheet.strokes.add(clear);sheet.future.clear();sheet.rebuildInk();markDirty();saveInk();
+                sheet.strokes.add(clear);sheet.rebuildInk();markDirty();saveInk();
                 toast("这一格已重置，可以重新练习");
             }).create();
         resetConfirmation=dialog;
@@ -248,7 +248,7 @@ public final class MainActivity extends Activity {
                 progress.dismiss();
                 if(result.cleared.contains(current)) {
                     dirty=false;
-                    sheet.strokes.clear();sheet.future.clear();sheet.active=null;sheet.pointer=-1;
+                    sheet.strokes.clear();sheet.active=null;sheet.pointer=-1;
                     sheet.rebuildInk();
                 }
                 if(result.failed.isEmpty()&&scope!=PracticeReset.PAGE){page=0;loadPage();}
@@ -261,7 +261,7 @@ public final class MainActivity extends Activity {
     void move(int n){if(n<0||n>=total()||n==page)return;flush();page=n;loadPage();}
     void changeLayout(int newMode,int newCols){if(mode==newMode&&cols==newCols)return;flush();if(mode!=newMode)referenceVisible=newMode!=2;mode=newMode;cols=newCols;page=Math.min(total()-1,prefs.getInt("page_"+pagePrefix(),0));loadPage();}
     void loadPage(){selectingCell=false;selectedCell=-1;dirty=false;if(source!=null){source.recycle();source=null;}try{if(book.kind.equals("pdf")){try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(new File(libraryDir,book.id+".data"),ParcelFileDescriptor.MODE_READ_ONLY);PdfRenderer renderer=new PdfRenderer(fd);PdfRenderer.Page p=renderer.openPage(page)){int w=p.getWidth(),h=p.getHeight();float k=1400f/Math.max(w,h);source=Bitmap.createBitmap(Math.max(1,Math.round(w*k)),Math.max(1,Math.round(h*k)),Bitmap.Config.ARGB_8888);source.eraseColor(Color.WHITE);p.render(source,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);}}else if(book.kind.equals("image"))source=decodeImage(new File(libraryDir,book.id+".data"));}catch(Exception e){toast("字帖页面无法打开："+e.getMessage());}
-        sheet.strokes.clear();sheet.future.clear();sheet.active=null;sheet.pointer=-1;sheet.resetZoom();try{File f=pageFile();PendingInk queued=pendingInk.get(f.getPath());if(queued!=null){sheet.strokes.addAll(queued.strokes);}else if(f.exists()||new File(f.getPath()+".bak").exists()){JSONArray a=new JSONArray(new String(readAll(new AtomicFile(f).openRead(),40*1024*1024),StandardCharsets.UTF_8));for(int i=0;i<a.length();i++)sheet.strokes.add(new Stroke(a.getJSONObject(i)));}}catch(Exception e){toast("笔迹读取失败，原文件仍保留");}
+        sheet.strokes.clear();sheet.active=null;sheet.pointer=-1;sheet.resetZoom();try{File f=pageFile();PendingInk queued=pendingInk.get(f.getPath());if(queued!=null){sheet.strokes.addAll(queued.strokes);}else if(f.exists()||new File(f.getPath()+".bak").exists()){JSONArray a=new JSONArray(new String(readAll(new AtomicFile(f).openRead(),40*1024*1024),StandardCharsets.UTF_8));for(int i=0;i<a.length();i++)sheet.strokes.add(new Stroke(a.getJSONObject(i)));}}catch(Exception e){toast("笔迹读取失败，原文件仍保留");}
         sheet.rebuildGuide();sheet.rebuildInk();refresh();savePrefs();}
     Bitmap decodeImage(File f){BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;BitmapFactory.decodeFile(f.toString(),o);if(o.outWidth<=0||o.outHeight<=0)return null;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1800)o.inSampleSize*=2;o.inJustDecodeBounds=false;return BitmapFactory.decodeFile(f.toString(),o);}
     TextView label(String s,int size,int c){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(c);v.setGravity(Gravity.CENTER_VERTICAL);return v;}
@@ -271,53 +271,60 @@ public final class MainActivity extends Activity {
     void weighted(LinearLayout l,View v){l.addView(v,new LinearLayout.LayoutParams(0,-2,1));}
     Spinner spin(String[] options,int selected,java.util.function.IntConsumer cb){Spinner sp=new Spinner(this);ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,options);sp.setAdapter(a);sp.setSelection(selected,false);sp.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onNothingSelected(AdapterView<?> p){}public void onItemSelected(AdapterView<?> p,View v,int i,long id){if(!changing&&sheet!=null)cb.accept(i);}});return sp;}
     void buildUI(){root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);root.setPadding(dp(8),dp(4),dp(8),dp(4));setContentView(root);
-        bar=horizontal();add(bar,button("我的字帖",this::showLibrary));title=label("一笔",20,GREEN);title.setMaxLines(1);title.setEllipsize(android.text.TextUtils.TruncateAt.END);weighted(bar,title);add(bar,button("导入",this::showImport));add(bar,button("设置",this::showSettings));root.addView(bar,new LinearLayout.LayoutParams(-1,-2));
+        bar=horizontal();add(bar,button("我的字帖",this::showLibrary));title=label("一笔",20,GREEN);title.setMaxLines(1);title.setEllipsize(android.text.TextUtils.TruncateAt.END);weighted(bar,title);add(bar,button("设置",this::showSettings));root.addView(bar,new LinearLayout.LayoutParams(-1,-2));
         tools=new LinearLayout(this);tools.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout row=horizontal();
+        LinearLayout row=horizontal();row.setGravity(Gravity.CENTER);
         pen=button("笔 ✓",()->{eraser=false;updateButtons();});erase=button("橡皮",()->{eraser=true;updateButtons();});
         add(row,pen);add(row,erase);
-        undo=button("撤销",()->{sheet.finishStroke();if(!sheet.strokes.isEmpty()){sheet.future.add(sheet.strokes.remove(sheet.strokes.size()-1));sheet.rebuildInk();markDirty();}});
-        redo=button("重做",()->{sheet.finishStroke();if(!sheet.future.isEmpty()){sheet.strokes.add(sheet.future.remove(sheet.future.size()-1));sheet.rebuildInk();markDirty();}});
+        undo=button("撤销",()->{sheet.finishStroke();if(!sheet.strokes.isEmpty()){sheet.strokes.remove(sheet.strokes.size()-1);sheet.rebuildInk();markDirty();}});
         add(row,undo);add(row,button("重置",this::showReset));
-        reference=button("隐藏范字",this::toggleReference);add(row,reference);
         tools.addView(scrollRow(row));root.addView(tools,new LinearLayout.LayoutParams(-1,-2));
         sheet=new Sheet();root.addView(sheet,new LinearLayout.LayoutParams(-1,0,1));
-        bottom=horizontal();prev=button("‹ 上一页",()->move(page-1));next=button("下一页 ›",()->move(page+1));add(bottom,prev);counter=label("1 / 1",15,INK);counter.setGravity(Gravity.CENTER);weighted(bottom,counter);counter.setOnClickListener(v->jump());add(bottom,next);root.addView(bottom,new LinearLayout.LayoutParams(-1,-2));status=label("",12,MUTED);status.setGravity(Gravity.CENTER);root.addView(status,new LinearLayout.LayoutParams(-1,dp(24)));}
+        bottom=horizontal();prev=button("‹ 上一页",()->move(page-1));next=button("下一页 ›",()->move(page+1));add(bottom,prev);counter=label("1 / 1",15,INK);counter.setGravity(Gravity.CENTER);weighted(bottom,counter);counter.setOnClickListener(v->jump());add(bottom,next);root.addView(bottom,new LinearLayout.LayoutParams(-1,-2));status=label("",12,MUTED);status.setGravity(Gravity.CENTER);}
     HorizontalScrollView scrollRow(LinearLayout row){HorizontalScrollView h=new HorizontalScrollView(this);h.setHorizontalScrollBarEnabled(false);h.addView(row);return h;}
     void refresh(){changing=true;title.setText("一笔 · "+book.title);counter.setText((page+1)+" / "+total()+"  ▾");prev.setEnabled(page>0);next.setEnabled(page+1<total());
         if(modeSpinner!=null){modeSpinner.setSelection(mode);colsSpinner.setSelection((cols-4)/2);gridSpinner.setSelection(grid);modeSpinner.setEnabled(book.kind.equals("text"));colsSpinner.setEnabled(book.kind.equals("text")||book.kind.equals("blank"));gridSpinner.setEnabled(book.kind.equals("text")||book.kind.equals("blank"));}
-        changing=false;status.setText(selectingCell?"点选一格重写 · 再点重置取消":(penOnly?"S Pen 模式 · 手指翻页/缩放":"手指与笔均可书写")+" · "+fontLabel+" · 本地自动保存");updateButtons();}
-    void updateButtons(){if(sheet==null||undo==null)return;undo.setEnabled(!sheet.strokes.isEmpty());redo.setEnabled(!sheet.future.isEmpty());pen.setText(eraser?"笔":"笔 ✓");erase.setText(eraser?"橡皮 ✓":"橡皮");reference.setText(referenceVisible?"隐藏范字":"显示范字");reference.setEnabled(!book.kind.equals("blank"));}
-    void toggleFull(){full=!full;tools.setVisibility(full?View.GONE:View.VISIBLE);status.setVisibility(full?View.GONE:View.VISIBLE);if(full)getWindow().getDecorView().setSystemUiVisibility(5894);else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);}
-    void showLibrary(){String[] names=new String[books.size()];int selected=books.indexOf(book);for(int i=0;i<names.length;i++){Book b=books.get(i);names[i]=b.title+(b.custom?" · 自定义":"")+(b.author.isEmpty()?"":"\n"+b.author);}new AlertDialog.Builder(this).setTitle("我的字帖").setSingleChoiceItems(names,selected,(d,i)->{d.dismiss();switchBook(books.get(i));}).setNegativeButton("关闭",null).setNeutralButton("管理自定义字帖",(d,w)->manage()).show();}
+        changing=false;if(referenceToggle!=null)referenceToggle.setChecked(referenceVisible);status.setText(selectingCell?"点选一格重写 · 再点重置取消":(penOnly?"S Pen 模式 · 手指翻页/缩放":"手指与笔均可书写")+" · "+fontLabel+" · 本地自动保存");updateButtons();}
+    void updateButtons(){if(sheet==null||undo==null)return;undo.setEnabled(!sheet.strokes.isEmpty());pen.setText(eraser?"笔":"笔 ✓");erase.setText(eraser?"橡皮 ✓":"橡皮");}
+    void showLibrary(){
+        String[] names=new String[books.size()];int selected=books.indexOf(book);
+        for(int i=0;i<names.length;i++){Book b=books.get(i);names[i]=b.title+(b.custom?" · 自定义":"")+(b.author.isEmpty()?"":"\n"+b.author);}
+        LinearLayout actions=horizontal();
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("我的字帖")
+            .setSingleChoiceItems(names,selected,(d,i)->{d.dismiss();switchBook(books.get(i));})
+            .setView(actions).setNegativeButton("关闭",null).setNeutralButton("管理字帖",(d,w)->manage()).create();
+        weighted(actions,button("导入",()->{dialog.dismiss();showImport();}));
+        weighted(actions,button("导出本页",()->{dialog.dismiss();exportPage();}));dialog.show();
+    }
     void manage(){ArrayList<Book> custom=new ArrayList<>();for(Book b:books)if(b.custom)custom.add(b);if(custom.isEmpty()){toast("暂无自定义字帖");return;}String[] n=custom.stream().map(b->b.title).toArray(String[]::new);new AlertDialog.Builder(this).setTitle("选择要删除的自定义字帖").setItems(n,(d,i)->new AlertDialog.Builder(this).setMessage("删除「"+n[i]+"」及其所有笔迹？").setNegativeButton("取消",null).setPositiveButton("删除",(a,w)->{Book b=custom.get(i);flush();books.remove(b);try{persistBooks();}catch(Exception e){books.add(b);toast("删除失败");return;}new File(libraryDir,b.id+".data").delete();pendingInk.entrySet().removeIf(entry->entry.getValue().file.getName().startsWith(b.id+"_"));io.execute(()->{File[] fs=inkDir.listFiles();if(fs!=null)for(File f:fs)if(f.getName().startsWith(b.id+"_"))f.delete();});if(book==b)switchBook(books.get(0));else refresh();}).show()).show();}
     void jump(){EditText e=new EditText(this);e.setInputType(2);e.setText(String.valueOf(page+1));new AlertDialog.Builder(this).setTitle("跳转页码（1–"+total()+"）").setView(e).setNegativeButton("取消",null).setPositiveButton("跳转",(d,w)->{try{int p=Integer.parseInt(e.getText().toString());if(p<1||p>total())toast("页码超出范围");else move(p-1);}catch(Exception x){toast("请输入页码");}}).show();}
     void showOpacity(){SeekBar s=new SeekBar(this);s.setMax(100);s.setProgress(opacity);s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){savePrefs();}public void onProgressChanged(SeekBar b,int i,boolean u){opacity=i;sheet.rebuildGuide();}});new AlertDialog.Builder(this).setTitle("范字深浅").setView(s).setPositiveButton("完成",(d,w)->savePrefs()).show();}
-    void showPen(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setPadding(dp(20),dp(8),dp(20),dp(8));add(l,label("笔宽（细到粗）",14,INK));SeekBar s=new SeekBar(this);s.setMax(18);s.setProgress(Math.round(width)-1);l.addView(s,new LinearLayout.LayoutParams(-1,-2));s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){savePrefs();}public void onProgressChanged(SeekBar b,int i,boolean u){width=1+i;}});add(l,label("墨色",14,INK));LinearLayout r=horizontal();int[] colors={INK,0xff1c273b,0xffae473e,0xff386452};String[] names={"墨黑","蓝黑","朱红","青绿"};for(int i=0;i<colors.length;i++){final int c=colors[i];add(r,button(names[i],()->{color=c;savePrefs();toast("已切换墨色");}));}l.addView(r);new AlertDialog.Builder(this).setTitle("书写工具").setView(l).setPositiveButton("完成",(d,w)->savePrefs()).show();}
+    void showPen(){
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(8),dp(20),dp(8));
+        add(panel,label("笔宽",14,INK));SeekBar slider=new SeekBar(this);slider.setMax(18);slider.setProgress(Math.round(width)-1);panel.addView(slider,new LinearLayout.LayoutParams(-1,-2));
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){savePrefs();}public void onProgressChanged(SeekBar b,int value,boolean user){width=1+value;}});
+        CheckBox stylusOnly=new CheckBox(this);stylusOnly.setText("仅 S Pen 书写");stylusOnly.setChecked(penOnly);stylusOnly.setOnCheckedChangeListener((b,on)->{penOnly=on;savePrefs();});panel.addView(stylusOnly);
+        CheckBox force=new CheckBox(this);force.setText("压感粗细");force.setChecked(pressure);force.setOnCheckedChangeListener((b,on)->{pressure=on;savePrefs();});panel.addView(force);
+        new AlertDialog.Builder(this).setTitle("笔设置").setView(panel).setPositiveButton("完成",(d,w)->savePrefs()).show();
+    }
     void showSettings(){
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(8),dp(20),dp(12));
         modeSpinner=spin(new String[]{"描红","对照临写","自由写"},mode,i->changeLayout(i,cols));
         colsSpinner=spin(new String[]{"4×4 大格","6×6 中格","8×8 小格"},(cols-4)/2,i->changeLayout(mode,4+i*2));
         gridSpinner=spin(new String[]{"米字格","田字格","方格","无格线"},grid,i->{if(grid!=i){grid=i;sheet.rebuildGuide();savePrefs();}});
-        for(View view:new View[]{label("练习模式",14,INK),modeSpinner,label("格子大小",14,INK),colsSpinner,label("格线",14,INK),gridSpinner})panel.addView(view,new LinearLayout.LayoutParams(-1,-2));
-        add(panel,label("范字字体 · "+fontLabel,14,INK));
-        LinearLayout fonts=horizontal();add(fonts,button("选择字体",()->{settingsDialog.dismiss();showFonts();}));add(fonts,button("导入字体",()->{settingsDialog.dismiss();importFont("custom");}));panel.addView(fonts);
+        String[] labels={"模式","大小","格线"};Spinner[] controls={modeSpinner,colsSpinner,gridSpinner};
+        for(int i=0;i<labels.length;i++){LinearLayout row=horizontal();add(row,label(labels[i],14,INK));weighted(row,controls[i]);panel.addView(row,new LinearLayout.LayoutParams(-1,-2));}
+        LinearLayout fonts=horizontal();weighted(fonts,button("字体 · "+fontLabel,()->{settingsDialog.dismiss();showFonts();}));add(fonts,button("导入字体",()->{settingsDialog.dismiss();importFont("custom");}));panel.addView(fonts);
+        CheckBox show=new CheckBox(this);referenceToggle=show;show.setText("显示范字");show.setChecked(referenceVisible);show.setEnabled(!book.kind.equals("blank"));show.setOnCheckedChangeListener((b,on)->{if(referenceVisible!=on)toggleReference();});panel.addView(show);
         TextView depth=label("范字深浅 · "+opacity+"%",14,INK);panel.addView(depth);
         SeekBar slider=new SeekBar(this);slider.setMax(100);slider.setProgress(opacity);panel.addView(slider,new LinearLayout.LayoutParams(-1,-2));
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){savePrefs();}public void onProgressChanged(SeekBar b,int value,boolean user){opacity=value;depth.setText("范字深浅 · "+value+"%");sheet.rebuildGuide();}});
         ScrollView scroll=new ScrollView(this);scroll.addView(panel);refresh();
         settingsDialog=new AlertDialog.Builder(this).setTitle("练习设置 · "+book.title).setView(scroll)
-            .setPositiveButton("完成",(d,w)->savePrefs()).setNeutralButton("更多工具",(d,w)->showMoreTools()).create();
-        settingsDialog.setOnDismissListener(d->{savePrefs();modeSpinner=null;colsSpinner=null;gridSpinner=null;});settingsDialog.show();
+            .setPositiveButton("完成",(d,w)->savePrefs()).setNeutralButton("笔设置",(d,w)->showPen()).create();
+        settingsDialog.setOnDismissListener(d->{savePrefs();modeSpinner=null;colsSpinner=null;gridSpinner=null;referenceToggle=null;});settingsDialog.show();
     }
     void showLayoutSettings(){showSettings();}
-    void showMoreTools(){
-        new AlertDialog.Builder(this).setTitle("更多工具")
-            .setItems(new String[]{"笔宽 / 墨色","S Pen / 压感","重做","复位缩放","导出当前页",full?"退出全屏":"全屏练习"},(d,i)->{
-                switch(i){case 0:showPen();break;case 1:showInputSettings();break;case 2:redo.performClick();break;case 3:sheet.resetZoom();break;case 4:exportPage();break;case 5:toggleFull();break;}
-            }).setNegativeButton("关闭",null).show();
-    }
-    void showInputSettings(){String[] labels={"仅 S Pen 书写（手指翻页/缩放）","压感粗细（关闭时等宽）"};new AlertDialog.Builder(this).setTitle("书写设置 · "+fontLabel).setMultiChoiceItems(labels,new boolean[]{penOnly,pressure},(d,i,on)->{if(i==0)penOnly=on;else pressure=on;savePrefs();refresh();}).setNeutralButton("字体选择",(d,w)->showFonts()).setPositiveButton("完成",null).show();}
     void showImport(){new AlertDialog.Builder(this).setTitle("导入")
         .setItems(new String[]{"导入字帖 · TXT / PDF / 图片","导入字体 · TTF / OTF","粘贴文字建字帖","从 QQ 聊天文件导入"},(d,i)->{
             if(i==0)pick(IMPORT,new String[]{"*/*"});else if(i==1)importFont("custom");else if(i==2)textDialog();else showQQHelp();
@@ -377,7 +384,7 @@ public final class MainActivity extends Activity {
     static class Pt {float x,y,p;Pt(float x,float y,float p){this.x=x;this.y=y;this.p=p;}}
     static class Stroke {int color;float width;boolean erase;float[] clearRect;ArrayList<Pt> points=new ArrayList<>();Stroke(int c,float w,boolean e){color=c;width=w;erase=e;}Stroke(JSONObject j)throws JSONException{color=j.getInt("c");width=(float)j.getDouble("w");erase=j.getBoolean("e");JSONArray rect=j.optJSONArray("rect");if(rect!=null&&rect.length()==4){clearRect=new float[4];for(int k=0;k<4;k++)clearRect[k]=(float)rect.getDouble(k);}JSONArray a=j.getJSONArray("p");for(int i=0;i<a.length();i++){JSONArray p=a.getJSONArray(i);points.add(new Pt((float)p.getDouble(0),(float)p.getDouble(1),(float)p.getDouble(2)));}}JSONObject json()throws JSONException{JSONArray a=new JSONArray();for(Pt p:points)a.put(new JSONArray().put((double)p.x).put((double)p.y).put((double)p.p));JSONObject j=new JSONObject().put("c",color).put("w",(double)width).put("e",erase).put("p",a);if(clearRect!=null){JSONArray rect=new JSONArray();for(float v:clearRect)rect.put((double)v);j.put("rect",rect);}return j;}}
     final class Sheet extends View {
-        static final int N=1440;final Bitmap guide=Bitmap.createBitmap(N,N,Bitmap.Config.ARGB_8888),ink=Bitmap.createBitmap(N,N,Bitmap.Config.ARGB_8888);final Canvas g=new Canvas(guide),ic=new Canvas(ink);final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);final ArrayList<Stroke> strokes=new ArrayList<>(),future=new ArrayList<>();Stroke active;int pointer=-1;float zoom=1,panX=0,panY=0,downX,downY,lastX,lastY;boolean fingers=false,multi=false,penHovering=false;long penGuardUntil;final RectF drawingBounds=new RectF();ScaleGestureDetector scale;
+        static final int N=1440;final Bitmap guide=Bitmap.createBitmap(N,N,Bitmap.Config.ARGB_8888),ink=Bitmap.createBitmap(N,N,Bitmap.Config.ARGB_8888);final Canvas g=new Canvas(guide),ic=new Canvas(ink);final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);final ArrayList<Stroke> strokes=new ArrayList<>();Stroke active;int pointer=-1;float zoom=1,panX=0,panY=0,downX,downY,lastX,lastY;boolean fingers=false,multi=false,penHovering=false;long penGuardUntil;final RectF drawingBounds=new RectF();ScaleGestureDetector scale;
         Sheet(){super(MainActivity.this);setContentDescription("手写练习画布");setFocusable(true);scale=new ScaleGestureDetector(MainActivity.this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){public boolean onScale(ScaleGestureDetector d){float old=zoom;float x=d.getFocusX(),y=d.getFocusY();float nx=localX(x),ny=localY(y);zoom=Math.max(1,Math.min(4,zoom*d.getScaleFactor()));panX=x-(getWidth()-side())/2-nx*side()/N;panY=y-(getHeight()-side())/2-ny*side()/N;clampPan();invalidate();return true;}});}
         float side(){return Math.max(1,Math.min(getWidth(),getHeight())-dp(8))*zoom;}float left(){return (getWidth()-side())/2+panX;}float top(){return(getHeight()-side())/2+panY;}float localX(float x){return(x-left())*N/side();}float localY(float y){return(y-top())*N/side();}float clamp(float f){return Math.max(0,Math.min(N,f));}
         void clampPan(){float maxX=Math.max(0,(side()-Math.min(getWidth(),getHeight())+dp(8))/2);panX=Math.max(-maxX,Math.min(maxX,panX));panY=Math.max(-maxX,Math.min(maxX,panY));}
@@ -405,7 +412,7 @@ public final class MainActivity extends Activity {
             if(active!=null){
                 if(!active.points.isEmpty()){
                     if(!active.erase)drawStroke(ic,active);
-                    strokes.add(active);future.clear();active=null;markDirty();
+                    strokes.add(active);active=null;markDirty();
                 }else active=null;
             }
             pointer=-1;invalidate();

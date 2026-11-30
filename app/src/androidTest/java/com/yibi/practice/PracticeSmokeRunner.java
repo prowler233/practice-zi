@@ -159,7 +159,7 @@ public final class PracticeSmokeRunner extends Instrumentation {
         acceptReset(PracticeReset.PAGE);
         require(read(current).equals("[]"),"Current page was not reset");
         require(read(next).equals(STROKE)&&read(otherMode).equals(STROKE),"Page reset changed another page or mode");
-        require(activity.sheet.strokes.isEmpty()&&activity.sheet.future.isEmpty(),"Reset left undo/redo ink in memory");passed++;
+        require(activity.sheet.strokes.isEmpty(),"Reset left ink in memory");passed++;
     }
     private void testBookAndAllReset() throws Exception {
         File other=new File(activity.inkDir,"luo_0_6_0.json"),source=new File(activity.libraryDir,"smoke-source.data");
@@ -190,7 +190,7 @@ public final class PracticeSmokeRunner extends Instrumentation {
     }
     private void testCellReset() throws Exception {
         onMain(()->{
-            activity.changeLayout(0,6);activity.sheet.strokes.clear();activity.sheet.future.clear();
+            activity.changeLayout(0,6);activity.sheet.strokes.clear();
             MainActivity.Stroke across=new MainActivity.Stroke(MainActivity.INK,8,false);
             across.points.add(new MainActivity.Pt(100,100,1));across.points.add(new MainActivity.Pt(500,100,1));
             activity.sheet.strokes.add(across);activity.sheet.rebuildInk();activity.markDirty();
@@ -208,10 +208,8 @@ public final class PracticeSmokeRunner extends Instrumentation {
             activity.loadPage();
             require(Color.alpha(activity.sheet.ink.getPixel(100,100))==0,"Cell reset was not persisted");
             require(Color.alpha(activity.sheet.ink.getPixel(400,100))>0,"Persisted cell reset changed other cells");
-            activity.sheet.future.add(activity.sheet.strokes.remove(activity.sheet.strokes.size()-1));activity.sheet.rebuildInk();
+            activity.sheet.strokes.remove(activity.sheet.strokes.size()-1);activity.sheet.rebuildInk();
             require(Color.alpha(activity.sheet.ink.getPixel(100,100))>0,"Cell reset cannot be undone");
-            activity.redo.performClick();
-            require(Color.alpha(activity.sheet.ink.getPixel(100,100))==0,"Cell reset cannot be redone");
         });drain();passed++;
     }
     private void testBookSettingsAndReference() throws Exception {
