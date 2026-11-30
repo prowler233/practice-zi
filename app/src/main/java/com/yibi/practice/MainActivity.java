@@ -53,7 +53,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onCreate(Bundle state){super.onCreate(state);prefs=getSharedPreferences("practice",MODE_PRIVATE);inkDir=new File(getFilesDir(),"ink");inkDir.mkdirs();libraryDir=new File(getFilesDir(),"books");libraryDir.mkdirs();
         cols=prefs.getInt("cols",6);mode=prefs.getInt("mode",0);grid=prefs.getInt("grid",0);opacity=prefs.getInt("opacity",27);color=prefs.getInt("color",INK);width=prefs.getFloat("width",4);penOnly=prefs.getBoolean("penOnly",true);pressure=prefs.getBoolean("pressure",false);
-        loadBooks();migratePracticeSettings();book=books.get(0);for(Book b:books)if(b.id.equals(prefs.getString("book","basic")))book=b;loadBookSettings();page=rememberedPage();buildUI();loadPage();setFullScreen(prefs.getBoolean("fullScreen",false));if(state==null)receiveFile(getIntent());}
+        loadBooks();migratePracticeSettings();book=books.get(0);for(Book b:books)if(b.id.equals(prefs.getString("book","basic")))book=b;if(hiddenBooks().contains(book.id))book=visibleBooks().get(0);loadBookSettings();page=rememberedPage();buildUI();loadPage();setFullScreen(prefs.getBoolean("fullScreen",false));if(state==null)receiveFile(getIntent());}
     int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     static byte[] readAll(InputStream in,int max) throws IOException {try(InputStream src=in;ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;while((n=src.read(b))!=-1){if(out.size()+n>max)throw new IOException("文件过大");out.write(b,0,n);}return out.toByteArray();}}
@@ -357,17 +357,65 @@ public final class MainActivity extends Activity {
                 .setItems(labels,(d,i)->{PracticePages.Hit hit=hits.get(i);move(hit.page);navigationCell=(hit.index%capacity())*(mode==1?2:1);sheet.invalidate();}).setNegativeButton("关闭",null).show();
         });});
     }
+    Set<String> hiddenBooks(){return new HashSet<>(prefs.getStringSet("hiddenBooks",Collections.emptySet()));}
+    ArrayList<Book> visibleBooks(){
+        Set<String> hidden=hiddenBooks();ArrayList<Book> visible=new ArrayList<>();for(Book item:books)if(!hidden.contains(item.id))visible.add(item);
+        if(visible.isEmpty()&&!books.isEmpty()){Book fallback=books.get(0);hidden.remove(fallback.id);prefs.edit().putStringSet("hiddenBooks",hidden).apply();visible.add(fallback);}
+        return visible;
+    }
     void showLibrary(){
-        String[] names=new String[books.size()];int selected=books.indexOf(book);
-        for(int i=0;i<names.length;i++){Book b=books.get(i);names[i]=b.title+(b.custom?" · 自定义":"")+(b.author.isEmpty()?"":"\n"+b.author);}
+        final ArrayList<Book> visible=visibleBooks();String[] names=new String[visible.size()];int selected=visible.indexOf(book);
+        for(int i=0;i<names.length;i++){Book b=visible.get(i);names[i]=b.title+(b.custom?" · 自定义":"")+(b.author.isEmpty()?"":"\n"+b.author);}
         LinearLayout actions=horizontal();
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("我的字帖")
-            .setSingleChoiceItems(names,selected,(d,i)->{d.dismiss();switchBook(books.get(i));})
+            .setSingleChoiceItems(names,selected,(d,i)->{d.dismiss();switchBook(visible.get(i));})
             .setView(actions).setNegativeButton("关闭",null).setNeutralButton("管理字帖",(d,w)->manage()).create();
-        weighted(actions,button("导入",()->{dialog.dismiss();showImport();}));
-        weighted(actions,button("导出本页",()->{dialog.dismiss();exportPage();}));dialog.show();
+        weighted(actions,button("导入",()->{dialog.dismiss();showImport();}));weighted(actions,button("导出本页",()->{dialog.dismiss();exportPage();}));dialog.show();
     }
-    void manage(){ArrayList<Book> custom=new ArrayList<>();for(Book b:books)if(b.custom)custom.add(b);if(custom.isEmpty()){toast("暂无自定义字帖");return;}String[] n=custom.stream().map(b->b.title).toArray(String[]::new);new AlertDialog.Builder(this).setTitle("选择要删除的自定义字帖").setItems(n,(d,i)->new AlertDialog.Builder(this).setMessage("删除「"+n[i]+"」及其所有笔迹？").setNegativeButton("取消",null).setPositiveButton("删除",(a,w)->{Book b=custom.get(i);flush();books.remove(b);try{persistBooks();}catch(Exception e){books.add(b);toast("删除失败");return;}new File(libraryDir,b.id+".data").delete();pendingInk.entrySet().removeIf(entry->entry.getValue().file.getName().startsWith(b.id+"_"));io.execute(()->{File[] fs=inkDir.listFiles();if(fs!=null)for(File f:fs)if(f.getName().startsWith(b.id+"_"))f.delete();});if(book==b)switchBook(books.get(0));else refresh();}).show()).show();}
+    void manage(){
+        final ArrayList<Book> items=new ArrayList<>(books);Set<String> hidden=hiddenBooks();String[] names=new String[items.size()];
+        for(int i=0;i<names.length;i++){Book item=items.get(i);names[i]=item.title+(item.custom?" · 自定义":" · 内置")+(hidden.contains(item.id)?" · 已隐藏":"");}
+        new AlertDialog.Builder(this).setTitle("管理全部字帖").setItems(names,(d,i)->manageBook(items.get(i))).setNegativeButton("关闭",null).show();
+    }
+    void manageBook(Book item){
+        boolean hidden=hiddenBooks().contains(item.id);String visibility=hidden?"恢复显示":"隐藏";
+        String[] actions=item.custom?new String[]{"重命名",visibility,"删除"}:new String[]{visibility};
+        new AlertDialog.Builder(this).setTitle(item.title).setItems(actions,(d,i)->{
+            if(item.custom&&i==0)renameBook(item);else if(item.custom&&i==2)confirmDeleteBook(item);else setBookHidden(item,!hidden);
+        }).setNegativeButton("取消",null).show();
+    }
+    void setBookHidden(Book item,boolean hide){
+        if(hide&&visibleBooks().size()==1&&!hiddenBooks().contains(item.id)){toast("至少保留一本可见字帖");return;}
+        flush();Set<String> hidden=hiddenBooks();if(hide)hidden.add(item.id);else hidden.remove(item.id);prefs.edit().putStringSet("hiddenBooks",hidden).apply();
+        if(hide&&book==item)switchBook(visibleBooks().get(0));
+        toast(hide?"已隐藏，字帖和笔迹仍保留，可在管理中恢复":"已恢复显示");
+    }
+    void renameBook(Book item){
+        if(!item.custom)return;EditText input=new EditText(this);input.setSingleLine(true);input.setText(item.title);input.selectAll();
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("重命名字帖").setView(input).setNegativeButton("取消",null).setPositiveButton("保存",null).create();dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String name=input.getText().toString().trim();if(name.isEmpty()){input.setError("请输入名称");return;}
+            String original=item.title;item.title=name;try{persistBooks();refresh();dialog.dismiss();}catch(Exception error){item.title=original;toast("名称未保存，请重试");}
+        });
+    }
+    void confirmDeleteBook(Book item){
+        if(!item.custom)return;
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("删除「"+item.title+"」？")
+            .setMessage("将删除这本自定义字帖及其所有字体下的笔迹，不可撤销。导入的字体文件和其他字帖会保留。")
+            .setNegativeButton("取消",null).setPositiveButton("确认删除",(d,w)->deleteBook(item)).create();dialog.show();
+        Button confirm=dialog.getButton(AlertDialog.BUTTON_POSITIVE);confirm.setEnabled(false);confirm.setTextColor(0xffae473e);
+        handler.postDelayed(()->{if(dialog.isShowing())confirm.setEnabled(true);},700);dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
+    }
+    void deleteBook(Book item){
+        if(!item.custom||!books.contains(item))return;flush();int position=books.indexOf(item);books.remove(item);
+        try{persistBooks();}catch(Exception error){books.add(position,item);toast("删除失败，字帖仍保留");return;}
+        Set<String> hidden=hiddenBooks();hidden.remove(item.id);prefs.edit().putStringSet("hiddenBooks",hidden).apply();
+        // Avoid flushing the deleted book a second time after its queued cleanup.
+        if(book==item){book=visibleBooks().get(0);loadBookSettings();page=rememberedPage();loadPage();}else refresh();
+        pendingInk.entrySet().removeIf(entry->entry.getValue().file.getName().startsWith(item.id+"_"));
+        io.execute(()->{new File(libraryDir,item.id+".data").delete();File[] files=inkDir.listFiles();if(files!=null)for(File file:files)if(file.getName().startsWith(item.id+"_"))file.delete();});
+        toast("自定义字帖已删除");
+    }
     void jump(){EditText e=new EditText(this);e.setInputType(2);e.setText(String.valueOf(page+1));new AlertDialog.Builder(this).setTitle("跳转页码（1–"+total()+"）").setView(e).setNegativeButton("取消",null).setPositiveButton("跳转",(d,w)->{try{int p=Integer.parseInt(e.getText().toString());if(p<1||p>total())toast("页码超出范围");else move(p-1);}catch(Exception x){toast("请输入页码");}}).show();}
     void showOpacity(){SeekBar s=new SeekBar(this);s.setMax(100);s.setProgress(opacity);s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){savePrefs();}public void onProgressChanged(SeekBar b,int i,boolean u){opacity=i;sheet.rebuildGuide();}});new AlertDialog.Builder(this).setTitle("范字深浅").setView(s).setPositiveButton("完成",(d,w)->savePrefs()).show();}
     void showPen(){
