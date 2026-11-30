@@ -7,6 +7,13 @@ fi
 if [[ "${1:-}" == "--upload" ]]; then
     command -v gh >/dev/null || { echo '缺少 GitHub CLI，请先安装 gh 并执行 gh auth login。' >&2; exit 1; }
     gh auth status >/dev/null 2>&1 || { echo '请先执行 gh auth login，再重新运行本命令。' >&2; exit 1; }
+    secret_names=$(gh secret list --repo prowler233/practice-zi --json name --jq '.[].name')
+    if [[ "$secret_names" == *YIBI_DEBUG_KEYSTORE_BASE64* ]]; then
+        echo '仓库已配置固定签名，保留原 Secret，不生成或替换密钥。'
+        gh workflow run build.yml --repo prowler233/practice-zi
+        echo '已触发构建；请继续保存原来的密钥备份。'
+        exit 0
+    fi
 fi
 command -v keytool >/dev/null || { echo '缺少 keytool，请先安装 JDK 17：sudo apt install openjdk-17-jdk-headless' >&2; exit 1; }
 key_dir="${YIBI_SIGNING_DIR:-$HOME/.local/share/yibi-signing}"
