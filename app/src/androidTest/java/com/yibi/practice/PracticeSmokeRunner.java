@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 public final class PracticeSmokeRunner extends Instrumentation {
     private MainActivity activity;
     private int passed;
+    private final java.util.ArrayList<String> importedFontIds=new java.util.ArrayList<>();
     private final java.util.concurrent.atomic.AtomicBoolean completed=new java.util.concurrent.atomic.AtomicBoolean();
     private java.util.Timer watchdog;
     private void complete(int code,Bundle result){
@@ -80,33 +81,37 @@ public final class PracticeSmokeRunner extends Instrumentation {
         onMain(()->activity.showFonts());waitForIdleSync();
         onMain(()->{
             require(activity.fontChooser.isShowing(),"Font chooser is not visible");
-            android.widget.ListAdapter options=activity.fontChooser.getListView().getAdapter();
-            require("田英章硬笔楷书 · 待导入".equals(options.getItem(1)),"Missing Tian font slot");
-            require("方正硬笔楷书 · 待导入".equals(options.getItem(2)),"Missing Founder font slot");
-            require("庞中华硬笔楷书 · 待导入".equals(options.getItem(3)),"Missing Pang font slot");
+            require(activity.fontChooser.getListView().getAdapter().getCount()==2,"Unimported font placeholders are still displayed");
+            activity.fontChooser.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
         });
-        require(!activity.fontFile("tianyingzhang").equals(activity.fontFile("founder")),"Font slots share a file");
-        require(!activity.fontFile("founder").equals(activity.fontFile("pangzhonghua")),"Font slots share a file");
-        String selected=activity.selectedFont;onMain(()->activity.fontChooser.getButton(AlertDialog.BUTTON_NEGATIVE).performClick());
-        require(selected.equals(activity.selectedFont),"Cancelling font chooser changed the font");
+        String selected=activity.selectedFont;
         File bad=new File(activity.getCacheDir(),"not-a-font.ttf");write(bad,"invalid font");
         boolean rejected=false;try{activity.readFont(bad);}catch(java.io.IOException expected){rejected=true;}
         require(rejected,"Invalid font silently fell back to a system font");
-        // Reuse the bundled font only as an isolated storage/import fixture.
-        // These imported fixture files are never shipped in the APK.
         File fixture=new File(activity.getCacheDir(),"font-fixture.ttf");
         try(java.io.InputStream input=activity.getAssets().open("practice-font.ttf");java.io.OutputStream output=new java.io.FileOutputStream(fixture)){
             byte[] buffer=new byte[65536];int length;while((length=input.read(buffer))!=-1)output.write(buffer,0,length);
         }
-        for(String id:new String[]{"tianyingzhang","founder","pangzhonghua"}){
-            onMain(()->{activity.pendingFontSlot=id;activity.onActivityResult(MainActivity.FONT,Activity.RESULT_OK,new Intent().setData(android.net.Uri.fromFile(fixture)));});
-            drain();
-            require(activity.fontFile(id).isFile(),"Font import was not saved in its own slot: "+id);
-            require(activity.selectedFont.equals(id),"Imported font was not selected: "+id);
-            onMain(()->activity.loadFont());
-            require(activity.selectedFont.equals(id),"Selected font was not restored: "+id);
+        for(int index=0;index<3;index++){
+            final String name="测试字体"+index;
+            onMain(()->activity.onActivityResult(MainActivity.FONT,Activity.RESULT_OK,new Intent().setData(android.net.Uri.fromFile(fixture))));drain();
+            final String id=activity.selectedFont;
+            require(id.startsWith("import_")&&!importedFontIds.contains(id),"Import overwrote an existing font identity");
+            importedFontIds.add(id);
+            require(activity.fontFile(id).isFile(),"Font was not imported before naming");
+            onMain(()->{
+                require(activity.fontNaming.isShowing(),"Post-import naming prompt was not shown");
+                ((android.widget.EditText)activity.fontNaming.findViewById(android.R.id.edit)).setText(name);
+                activity.fontNaming.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                require(name.equals(activity.fontLabel),"New name was not applied");
+                activity.loadFont();require(activity.selectedFont.equals(id)&&name.equals(activity.fontLabel),"Named font was not restored");
+            });
         }
-        onMain(()->activity.selectFont(selected));passed++;
+        for(String id:importedFontIds)require(activity.fontFile(id).isFile(),"Later import replaced an earlier font");
+        // An older slot file remains usable after upgrading to the new catalog.
+        java.nio.file.Files.copy(fixture.toPath(),activity.fontFile("founder").toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        onMain(()->{require(activity.fontOptions().containsKey("founder"),"Legacy imported font was hidden");activity.selectFont("founder");require(activity.selectedFont.equals("founder"),"Legacy selection was lost");activity.selectFont(selected);});
+        passed++;
     }
     private void testRawSamplesAndPendingPage() throws Exception {
         onMain(this::stroke);
@@ -171,7 +176,7 @@ public final class PracticeSmokeRunner extends Instrumentation {
         require(read(other).equals("[]"),"All reset skipped another book");
         require(read(source).equals("preserve imported source"),"Reset deleted an imported source");
         require(activity.page==0,"Full reset did not return to first page");
-        for(String id:new String[]{"tianyingzhang","founder","pangzhonghua"})require(activity.fontFile(id).isFile(),"All reset deleted imported font: "+id);
+        for(String id:importedFontIds)require(activity.fontFile(id).isFile(),"All reset deleted imported font: "+id);
         passed++;
     }
     private void testWriteAgainAndCancelledEraser() throws Exception {
