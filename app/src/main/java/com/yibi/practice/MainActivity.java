@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
     boolean penOnly=true, eraser=false, pressure=false, full=false, changing=false, resetting=false;
     boolean referenceVisible=true, selectingCell=false; int selectedCell=-1;
     Typeface practiceFont; LinearLayout root, bar, tools, bottom, sidebar, bookList; TextView title, counter, status;
-    AlertDialog resetChooser,resetConfirmation,fontChooser;
+    AlertDialog resetChooser,resetConfirmation,fontChooser,settingsDialog;
     Button prev,next,undo,redo,pen,erase,reference; Spinner modeSpinner,gridSpinner,colsSpinner; Sheet sheet;
     Bitmap source; File inkDir, libraryDir; String fontLabel="系统字体（可导入楷体）"; boolean dirty=false;
     final Runnable deferredSave=()->saveInk();
@@ -53,7 +53,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state){super.onCreate(state);prefs=getSharedPreferences("practice",MODE_PRIVATE);inkDir=new File(getFilesDir(),"ink");inkDir.mkdirs();libraryDir=new File(getFilesDir(),"books");libraryDir.mkdirs();
         cols=prefs.getInt("cols",6);mode=prefs.getInt("mode",0);grid=prefs.getInt("grid",0);opacity=prefs.getInt("opacity",27);color=prefs.getInt("color",INK);width=prefs.getFloat("width",4);penOnly=prefs.getBoolean("penOnly",true);pressure=prefs.getBoolean("pressure",false);
         if(state!=null)pendingFontSlot=state.getString("pendingFontSlot","custom");
-        loadBooks();book=books.get(0);for(Book b:books)if(b.id.equals(prefs.getString("book","basic")))book=b;loadBookSettings();page=Math.min(total()-1,prefs.getInt("page_"+pagePrefix(),0));buildUI();loadPage();}
+        loadBooks();book=books.get(0);for(Book b:books)if(b.id.equals(prefs.getString("book","basic")))book=b;loadBookSettings();page=Math.min(total()-1,prefs.getInt("page_"+pagePrefix(),0));buildUI();loadPage();if(state==null)receiveFile(getIntent());}
     int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     static byte[] readAll(InputStream in,int max) throws IOException {try(InputStream src=in;ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;while((n=src.read(b))!=-1){if(out.size()+n>max)throw new IOException("文件过大");out.write(b,0,n);}return out.toByteArray();}}
@@ -64,6 +64,7 @@ public final class MainActivity extends Activity {
             :new File(new File(getFilesDir(),"fonts"),id+".ttf");
     }
     Typeface readFont(File file) throws IOException {
+        FontFile.validate(file);
         Typeface loaded=new Typeface.Builder(file).build();
         if(loaded==null)throw new IOException("文件不是有效的 TTF/OTF 字体");
         return loaded;
@@ -79,7 +80,7 @@ public final class MainActivity extends Activity {
             if(selectedFont.equals("system"))practiceFont=Typeface.create("sans-serif",Typeface.NORMAL);
             else if(selectedFont.equals("wenkai"))practiceFont=Typeface.createFromAsset(getAssets(),"practice-font.ttf");
             else practiceFont=readFont(fontFile(selectedFont));
-            fontLabel=FONT_NAMES[fontIndex(selectedFont)];
+            fontLabel=selectedFont.equals("custom")?prefs.getString("importedFontName_custom",FONT_NAMES[4]):FONT_NAMES[fontIndex(selectedFont)];
         } catch(Exception error) {
             // Missing named fonts are never silently labelled as that font.
             selectedFont="wenkai";
@@ -105,7 +106,7 @@ public final class MainActivity extends Activity {
         String[] names=new String[FONT_IDS.length];
         for(int i=0;i<names.length;i++) {
             boolean needsFile=i>=1&&i<=4;
-            names[i]=FONT_NAMES[i]+(needsFile?(fontFile(FONT_IDS[i]).isFile()?" · 已导入":" · 待导入"):"");
+            names[i]=(i==4?prefs.getString("importedFontName_custom",FONT_NAMES[i]):FONT_NAMES[i])+(needsFile?(fontFile(FONT_IDS[i]).isFile()?" · 已导入":" · 待导入"):"");
         }
         fontChooser=new AlertDialog.Builder(this).setTitle("练字范字字体")
             .setSingleChoiceItems(names,fontIndex(selectedFont),(dialog,index)->{
@@ -270,7 +271,7 @@ public final class MainActivity extends Activity {
     void weighted(LinearLayout l,View v){l.addView(v,new LinearLayout.LayoutParams(0,-2,1));}
     Spinner spin(String[] options,int selected,java.util.function.IntConsumer cb){Spinner sp=new Spinner(this);ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,options);sp.setAdapter(a);sp.setSelection(selected,false);sp.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onNothingSelected(AdapterView<?> p){}public void onItemSelected(AdapterView<?> p,View v,int i,long id){if(!changing&&sheet!=null)cb.accept(i);}});return sp;}
     void buildUI(){root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);root.setPadding(dp(8),dp(4),dp(8),dp(4));setContentView(root);
-        bar=horizontal();add(bar,button("字帖库",this::showLibrary));title=label("一笔",20,GREEN);title.setMaxLines(1);title.setEllipsize(android.text.TextUtils.TruncateAt.END);weighted(bar,title);add(bar,button("设置",this::showSettings));root.addView(bar,new LinearLayout.LayoutParams(-1,-2));
+        bar=horizontal();add(bar,button("我的字帖",this::showLibrary));title=label("一笔",20,GREEN);title.setMaxLines(1);title.setEllipsize(android.text.TextUtils.TruncateAt.END);weighted(bar,title);add(bar,button("导入",this::showImport));add(bar,button("设置",this::showSettings));root.addView(bar,new LinearLayout.LayoutParams(-1,-2));
         tools=new LinearLayout(this);tools.setOrientation(LinearLayout.VERTICAL);
         LinearLayout row=horizontal();
         pen=button("笔 ✓",()->{eraser=false;updateButtons();});erase=button("橡皮",()->{eraser=true;updateButtons();});
@@ -294,37 +295,84 @@ public final class MainActivity extends Activity {
     void showOpacity(){SeekBar s=new SeekBar(this);s.setMax(100);s.setProgress(opacity);s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){savePrefs();}public void onProgressChanged(SeekBar b,int i,boolean u){opacity=i;sheet.rebuildGuide();}});new AlertDialog.Builder(this).setTitle("范字深浅").setView(s).setPositiveButton("完成",(d,w)->savePrefs()).show();}
     void showPen(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setPadding(dp(20),dp(8),dp(20),dp(8));add(l,label("笔宽（细到粗）",14,INK));SeekBar s=new SeekBar(this);s.setMax(18);s.setProgress(Math.round(width)-1);l.addView(s,new LinearLayout.LayoutParams(-1,-2));s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){savePrefs();}public void onProgressChanged(SeekBar b,int i,boolean u){width=1+i;}});add(l,label("墨色",14,INK));LinearLayout r=horizontal();int[] colors={INK,0xff1c273b,0xffae473e,0xff386452};String[] names={"墨黑","蓝黑","朱红","青绿"};for(int i=0;i<colors.length;i++){final int c=colors[i];add(r,button(names[i],()->{color=c;savePrefs();toast("已切换墨色");}));}l.addView(r);new AlertDialog.Builder(this).setTitle("书写工具").setView(l).setPositiveButton("完成",(d,w)->savePrefs()).show();}
     void showSettings(){
-        new AlertDialog.Builder(this).setTitle("设置 · "+book.title)
-            .setItems(new String[]{"本字帖的模式 / 格子","本字帖的范字字体","本字帖的范字深浅","笔宽 / 墨色","S Pen / 压感","重做","复位缩放","导出当前页","新建 / 导入字帖",full?"退出全屏":"全屏练习"},(d,i)->{
-                switch(i){case 0:showLayoutSettings();break;case 1:showFonts();break;case 2:showOpacity();break;case 3:showPen();break;case 4:showInputSettings();break;case 5:redo.performClick();break;case 6:sheet.resetZoom();break;case 7:exportPage();break;case 8:showImport();break;case 9:toggleFull();break;}
-            }).setNegativeButton("关闭",null).show();
-    }
-    void showLayoutSettings(){
-        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(8),dp(20),dp(8));
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(8),dp(20),dp(12));
         modeSpinner=spin(new String[]{"描红","对照临写","自由写"},mode,i->changeLayout(i,cols));
         colsSpinner=spin(new String[]{"4×4 大格","6×6 中格","8×8 小格"},(cols-4)/2,i->changeLayout(mode,4+i*2));
         gridSpinner=spin(new String[]{"米字格","田字格","方格","无格线"},grid,i->{if(grid!=i){grid=i;sheet.rebuildGuide();savePrefs();}});
         for(View view:new View[]{label("练习模式",14,INK),modeSpinner,label("格子大小",14,INK),colsSpinner,label("格线",14,INK),gridSpinner})panel.addView(view,new LinearLayout.LayoutParams(-1,-2));
-        refresh();new AlertDialog.Builder(this).setTitle("仅设置「"+book.title+"」").setView(panel).setPositiveButton("完成",(d,w)->savePrefs()).show();
+        add(panel,label("范字字体 · "+fontLabel,14,INK));
+        LinearLayout fonts=horizontal();add(fonts,button("选择字体",()->{settingsDialog.dismiss();showFonts();}));add(fonts,button("导入字体",()->{settingsDialog.dismiss();importFont("custom");}));panel.addView(fonts);
+        TextView depth=label("范字深浅 · "+opacity+"%",14,INK);panel.addView(depth);
+        SeekBar slider=new SeekBar(this);slider.setMax(100);slider.setProgress(opacity);panel.addView(slider,new LinearLayout.LayoutParams(-1,-2));
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){savePrefs();}public void onProgressChanged(SeekBar b,int value,boolean user){opacity=value;depth.setText("范字深浅 · "+value+"%");sheet.rebuildGuide();}});
+        ScrollView scroll=new ScrollView(this);scroll.addView(panel);refresh();
+        settingsDialog=new AlertDialog.Builder(this).setTitle("练习设置 · "+book.title).setView(scroll)
+            .setPositiveButton("完成",(d,w)->savePrefs()).setNeutralButton("更多工具",(d,w)->showMoreTools()).create();
+        settingsDialog.setOnDismissListener(d->{savePrefs();modeSpinner=null;colsSpinner=null;gridSpinner=null;});settingsDialog.show();
+    }
+    void showLayoutSettings(){showSettings();}
+    void showMoreTools(){
+        new AlertDialog.Builder(this).setTitle("更多工具")
+            .setItems(new String[]{"笔宽 / 墨色","S Pen / 压感","重做","复位缩放","导出当前页",full?"退出全屏":"全屏练习"},(d,i)->{
+                switch(i){case 0:showPen();break;case 1:showInputSettings();break;case 2:redo.performClick();break;case 3:sheet.resetZoom();break;case 4:exportPage();break;case 5:toggleFull();break;}
+            }).setNegativeButton("关闭",null).show();
     }
     void showInputSettings(){String[] labels={"仅 S Pen 书写（手指翻页/缩放）","压感粗细（关闭时等宽）"};new AlertDialog.Builder(this).setTitle("书写设置 · "+fontLabel).setMultiChoiceItems(labels,new boolean[]{penOnly,pressure},(d,i,on)->{if(i==0)penOnly=on;else pressure=on;savePrefs();refresh();}).setNeutralButton("字体选择",(d,w)->showFonts()).setPositiveButton("完成",null).show();}
-    void showImport(){new AlertDialog.Builder(this).setTitle("新建 / 导入字帖").setItems(new String[]{"粘贴或输入文字","导入 TXT、PDF、图片"},(d,i)->{if(i==0)textDialog();else pick(IMPORT,new String[]{"text/plain","application/pdf","image/*"});}).show();}
+    void showImport(){new AlertDialog.Builder(this).setTitle("导入")
+        .setItems(new String[]{"导入字帖 · TXT / PDF / 图片","导入字体 · TTF / OTF","粘贴文字建字帖","从 QQ 聊天文件导入"},(d,i)->{
+            if(i==0)pick(IMPORT,new String[]{"*/*"});else if(i==1)importFont("custom");else if(i==2)textDialog();else showQQHelp();
+        }).setNegativeButton("取消",null).show();}
+    void showQQHelp(){new AlertDialog.Builder(this).setTitle("从 QQ 导入")
+        .setMessage("在 QQ 中先下载聊天文件，再点文件的菜单 → 用其他应用打开或分享 → 选择「一笔」。\n\n字体请选择 .ttf 或 .otf 文件；字帖支持 TXT、PDF 和图片。\n\n如果 QQ 的应用列表里没有一笔，请先将文件另存到平板的 Download（下载）目录，再回这里选择文件。压缩包请先解压。")
+        .setPositiveButton("选择已保存的文件",(d,w)->pick(IMPORT,new String[]{"*/*"})).setNegativeButton("知道了",null).show();}
+    void receiveFile(Intent intent){
+        if(intent==null)return;String action=intent.getAction();Uri uri=null;
+        if(Intent.ACTION_VIEW.equals(action))uri=intent.getData();
+        else if(Intent.ACTION_SEND.equals(action)){
+            if(Build.VERSION.SDK_INT>=33)uri=intent.getParcelableExtra(Intent.EXTRA_STREAM,Uri.class);
+            else uri=intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if(uri==null&&intent.getClipData()!=null&&intent.getClipData().getItemCount()>0)uri=intent.getClipData().getItemAt(0).getUri();
+        }else return;
+        if(uri==null){toast("没有收到文件，请在 QQ 中分享已下载的文件");return;}
+        if(!"content".equals(uri.getScheme())&&!"file".equals(uri.getScheme())){toast("请分享文件本身，网页链接不能作为字帖或字体导入");return;}
+        final Uri received=uri;
+        new AlertDialog.Builder(this).setTitle("导入收到的文件？").setMessage(displayName(received))
+            .setNegativeButton("取消",null).setPositiveButton("导入",(d,w)->importUri(received,IMPORT)).show();
+    }
+    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);receiveFile(intent);}
     void textDialog(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setPadding(dp(20),dp(8),dp(20),dp(8));EditText n=new EditText(this),t=new EditText(this);n.setHint("字帖名称");t.setHint("粘贴要练习的文字");t.setMinLines(5);t.setGravity(Gravity.TOP);l.addView(n,new LinearLayout.LayoutParams(-1,-2));l.addView(t,new LinearLayout.LayoutParams(-1,-2));new AlertDialog.Builder(this).setTitle("新建文字字帖").setView(l).setNegativeButton("取消",null).setPositiveButton("创建",(d,w)->{try{Book b=newBook(n.getText().toString().trim(),"text",t.getText().toString(),1);if(b.chars.length==0){toast("没有可练习的汉字");return;}register(b);}catch(Exception e){toast("创建失败："+e.getMessage());}}).show();}
     Book newBook(String name,String kind,String text,int pages) throws Exception{return new Book(new JSONObject().put("id",UUID.randomUUID().toString()).put("title",name.isEmpty()?"我的字帖":name).put("kind",kind).put("text",text).put("pages",pages).put("custom",true));}
     void register(Book b) throws Exception{books.add(b);try{persistBooks();}catch(Exception e){books.remove(b);throw e;}switchBook(b);toast("已导入字帖");}
     void pick(int req,String[] mime){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime.length==1?mime[0]:"*/*");if(mime.length>1)i.putExtra(Intent.EXTRA_MIME_TYPES,mime);try{startActivityForResult(i,req);}catch(Exception e){toast("没有可用的文件选择器");}}
-    String displayName(Uri u){try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return c.getString(0);}catch(Exception ignored){}return "字帖";}
+    String displayName(Uri u){
+        try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){
+            if(c!=null&&c.moveToFirst()){String name=c.getString(0);if(name!=null&&!name.trim().isEmpty())return name;}
+        }catch(Exception ignored){}
+        String name=u.getLastPathSegment();return name==null||name.trim().isEmpty()?"收到的文件":name;
+    }
     void copyUri(Uri u,File dest,long limit) throws IOException {try(InputStream in=getContentResolver().openInputStream(u);OutputStream out=new FileOutputStream(dest)){if(in==null)throw new IOException("无法读取文件");byte[] b=new byte[65536];long total=0;int n;while((n=in.read(b))!=-1){total+=n;if(total>limit)throw new IOException("文件超过大小限制");out.write(b,0,n);}}}
-    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri u=data.getData();if(req==EXPORT){writeExport(u);return;}if(req!=FONT&&req!=IMPORT)return;String name=displayName(u), mime=getContentResolver().getType(u);if(mime==null)mime="";final String type=mime;final String fontSlot=pendingFontSlot;ProgressDialog dialog=ProgressDialog.show(this,"导入","正在读取本地文件…",true,false);io.submit(()->{File tmp=null,dest=null;try{tmp=File.createTempFile("import-",".tmp",getCacheDir());copyUri(u,tmp,req==FONT?64L*1024*1024:150L*1024*1024);if(req==FONT){readFont(tmp);File f=fontFile(fontSlot);File parent=f.getParentFile();if(parent!=null&&!parent.isDirectory()&&!parent.mkdirs())throw new IOException("无法创建字体目录");atomic(f,readAll(new FileInputStream(tmp),64*1024*1024));runOnUiThread(()->{dialog.dismiss();selectFont(fontSlot);toast("已启用"+fontLabel);});return;}
-        String low=name.toLowerCase(Locale.ROOT), kind;int pages=1;String text="";if(type.equals("application/pdf")||low.endsWith(".pdf")){kind="pdf";try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(tmp,ParcelFileDescriptor.MODE_READ_ONLY);PdfRenderer pdf=new PdfRenderer(fd)){pages=pdf.getPageCount();if(pages<1)throw new IOException("空 PDF");}}else if(type.startsWith("image/")||low.matches(".*\\.(png|jpe?g|webp|bmp|gif|heic|heif)$")){kind="image";Bitmap test=decodeImage(tmp);if(test==null)throw new IOException("图片格式不受支持");test.recycle();}else if(type.startsWith("text/")||low.endsWith(".txt")){kind="text";byte[] raw=readAll(new FileInputStream(tmp),2*1024*1024);try{text=StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw)).toString();}catch(java.nio.charset.CharacterCodingException e){text=new String(raw,java.nio.charset.Charset.forName("GB18030"));}}else throw new IOException("请选择 TXT、PDF 或图片");Book b=newBook(name.replaceFirst("\\.[^.]+$",""),kind,text,pages);if(kind.equals("text")&&b.chars.length==0)throw new IOException("文件中没有汉字");if(!kind.equals("text")){dest=new File(libraryDir,b.id+".data");try(InputStream in=new FileInputStream(tmp);OutputStream out=new FileOutputStream(dest)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);}}final File committed=dest;runOnUiThread(()->{dialog.dismiss();try{register(b);}catch(Exception e){if(committed!=null)committed.delete();toast("保存失败："+e.getMessage());}});
-    }catch(Exception e){if(dest!=null)dest.delete();runOnUiThread(()->{dialog.dismiss();toast("导入失败："+e.getMessage());});}finally{if(tmp!=null)tmp.delete();}});}
+    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri u=data.getData();if(req==EXPORT){writeExport(u);return;}if(req==FONT||req==IMPORT)importUri(u,req);}
+    void importUri(Uri u,int req){
+        String name=displayName(u),mime="";
+        try{String detected=getContentResolver().getType(u);if(detected!=null)mime=detected;}
+        catch(Exception ignored){} // Some shared-file providers supply no MIME type.
+        final String type=mime;
+        final boolean isFont=req==FONT||FontFile.isFontName(name)||FontFile.isFontMime(type);
+        final String fontSlot=req==FONT?pendingFontSlot:"custom";
+        ProgressDialog dialog=ProgressDialog.show(this,"导入","正在读取文件…",true,false);
+        io.submit(()->{File tmp=null,dest=null;try{tmp=File.createTempFile("import-",".tmp",getCacheDir());copyUri(u,tmp,isFont?64L*1024*1024:150L*1024*1024);
+            // Shared files may have an opaque name and application/octet-stream MIME.
+            boolean detectedFont=isFont||FontFile.hasFontHeader(tmp);
+            if(detectedFont){if(tmp.length()>64L*1024*1024)throw new IOException("字体超过 64 MB 大小限制");readFont(tmp);File f=fontFile(fontSlot);File parent=f.getParentFile();if(parent!=null&&!parent.isDirectory()&&!parent.mkdirs())throw new IOException("无法创建字体目录");atomic(f,readAll(new FileInputStream(tmp),64*1024*1024));runOnUiThread(()->{dialog.dismiss();prefs.edit().putString("importedFontName_"+fontSlot,name).apply();selectFont(fontSlot);new AlertDialog.Builder(this).setTitle("字体导入成功").setMessage("已为「"+book.title+"」启用："+fontLabel).setPositiveButton("开始练习",null).show();});return;}
+        String low=name.toLowerCase(Locale.ROOT), kind;int pages=1;String text="";if(type.equals("application/pdf")||low.endsWith(".pdf")){kind="pdf";try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(tmp,ParcelFileDescriptor.MODE_READ_ONLY);PdfRenderer pdf=new PdfRenderer(fd)){pages=pdf.getPageCount();if(pages<1)throw new IOException("空 PDF");}}else if(type.startsWith("image/")||low.matches(".*\\.(png|jpe?g|webp|bmp|gif|heic|heif)$")){kind="image";Bitmap test=decodeImage(tmp);if(test==null)throw new IOException("图片格式不受支持");test.recycle();}else if(type.startsWith("text/")||low.endsWith(".txt")){kind="text";byte[] raw=readAll(new FileInputStream(tmp),2*1024*1024);try{text=StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw)).toString();}catch(java.nio.charset.CharacterCodingException e){text=new String(raw,java.nio.charset.Charset.forName("GB18030"));}}else {if(low.endsWith(".zip")||low.endsWith(".rar")||low.endsWith(".7z"))throw new IOException("这是压缩包，请先解压，再选择其中的 TTF/OTF 字体或字帖文件");throw new IOException("请选择 TTF/OTF 字体、TXT、PDF 或图片；QQ 文件可先另存到下载目录再导入");}Book b=newBook(name.replaceFirst("\\.[^.]+$",""),kind,text,pages);if(kind.equals("text")&&b.chars.length==0)throw new IOException("文件中没有汉字");if(!kind.equals("text")){dest=new File(libraryDir,b.id+".data");try(InputStream in=new FileInputStream(tmp);OutputStream out=new FileOutputStream(dest)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);}}final File committed=dest;runOnUiThread(()->{dialog.dismiss();try{register(b);}catch(Exception e){if(committed!=null)committed.delete();toast("保存失败："+e.getMessage());}});
+    }catch(Exception e){if(dest!=null)dest.delete();runOnUiThread(()->{dialog.dismiss();new AlertDialog.Builder(this).setTitle("导入未完成").setMessage((e instanceof SecurityException?"无法读取 QQ 提供的文件。请将文件另存到 Download（下载）目录，然后重新选择。":e.getMessage())+"\n\n现有字帖、字体和笔迹没有删除。") .setPositiveButton("重新选文件",(d,w)->pick(req,new String[]{"*/*"})).setNegativeButton("关闭",null).show();});}finally{if(tmp!=null)tmp.delete();}});}
     Bitmap exportBitmap;
     void exportPage(){sheet.finishStroke();saveInk();if(exportBitmap!=null)exportBitmap.recycle();exportBitmap=sheet.composite();Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/png").putExtra(Intent.EXTRA_TITLE,book.title+"-第"+(page+1)+"页.png");startActivityForResult(i,EXPORT);}
     void writeExport(Uri u){Bitmap b=exportBitmap;exportBitmap=null;if(b==null){toast("请重新导出");return;}io.submit(()->{try(OutputStream os=getContentResolver().openOutputStream(u)){if(os==null||!b.compress(Bitmap.CompressFormat.PNG,100,os))throw new IOException("写入失败");runOnUiThread(()->toast("作品已导出"));}catch(Exception e){runOnUiThread(()->toast("导出失败"));}finally{b.recycle();}});}
     @Override protected void onSaveInstanceState(Bundle state){state.putString("pendingFontSlot",pendingFontSlot);super.onSaveInstanceState(state);}
     @Override protected void onPause(){flush();if(sheet!=null){sheet.penHovering=false;sheet.penGuardUntil=0;sheet.fingers=false;sheet.multi=false;}super.onPause();}
     @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);if(sheet!=null)sheet.resetZoom();}
-    @Override protected void onDestroy(){for(AlertDialog dialog:new AlertDialog[]{resetChooser,resetConfirmation,fontChooser})if(dialog!=null&&dialog.isShowing())dialog.dismiss();handler.removeCallbacks(deferredSave);io.shutdown();if(exportBitmap!=null)exportBitmap.recycle();super.onDestroy();}
+    @Override protected void onDestroy(){for(AlertDialog dialog:new AlertDialog[]{resetChooser,resetConfirmation,fontChooser,settingsDialog})if(dialog!=null&&dialog.isShowing())dialog.dismiss();handler.removeCallbacks(deferredSave);io.shutdown();if(exportBitmap!=null)exportBitmap.recycle();super.onDestroy();}
 
     static class Pt {float x,y,p;Pt(float x,float y,float p){this.x=x;this.y=y;this.p=p;}}
     static class Stroke {int color;float width;boolean erase;float[] clearRect;ArrayList<Pt> points=new ArrayList<>();Stroke(int c,float w,boolean e){color=c;width=w;erase=e;}Stroke(JSONObject j)throws JSONException{color=j.getInt("c");width=(float)j.getDouble("w");erase=j.getBoolean("e");JSONArray rect=j.optJSONArray("rect");if(rect!=null&&rect.length()==4){clearRect=new float[4];for(int k=0;k<4;k++)clearRect[k]=(float)rect.getDouble(k);}JSONArray a=j.getJSONArray("p");for(int i=0;i<a.length();i++){JSONArray p=a.getJSONArray(i);points.add(new Pt((float)p.getDouble(0),(float)p.getDouble(1),(float)p.getDouble(2)));}}JSONObject json()throws JSONException{JSONArray a=new JSONArray();for(Pt p:points)a.put(new JSONArray().put((double)p.x).put((double)p.y).put((double)p.p));JSONObject j=new JSONObject().put("c",color).put("w",(double)width).put("e",erase).put("p",a);if(clearRect!=null){JSONArray rect=new JSONArray();for(float v:clearRect)rect.put((double)v);j.put("rect",rect);}return j;}}
