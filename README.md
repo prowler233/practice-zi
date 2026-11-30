@@ -13,24 +13,8 @@
 - 笔迹真实性：保留实际采样点；不进行轨迹平滑、字形纠正、自动收笔或笔迹美化。手写输入请求即时分发，书写中的笔迹直接绘制，完成后再合入笔迹层。自动保存由后台串行执行，快速切页使用待保存快照避免读回旧笔迹。S Pen 悬停及落笔后短时间抑制手指手势，减小手掌误触。
 - 独立设置：每本字帖分别记住字体、模式、格子大小、格线、深浅和范字显示状态。主页只保留我的字帖、设置、笔、橡皮、撤销、重置及翻页。模式、格子、字体、范字显隐和深浅在同一设置面板；笔设置只保留笔宽、仅 S Pen 和压感。导入、导出和管理移入我的字帖。删除重做、墨色选择、全屏和复位缩放入口，减少干扰。自由写默认隐藏范字，可一键显示来对照。
 - 字体：直接选取 TTF/OTF 文件（也可从 QQ 转交），校验并导入后再命名；默认使用原文件名。每个字体独立保存，字体列表只显示内置和已导入的字体。长按导入的字体可重命名；旧版导入文件和每本字帖的选择会保留。
-
-## 方式一：Windows 上用 Android Studio 构建（推荐）
-1. 安装 Android Studio，使用 SDK Manager 安装 Android SDK Platform 35 和 Android SDK Build-Tools 35.0.0。使用 JDK 17（或兼容的 Android Studio 内置 JDK）。
-2. 解压工程，先在根目录打开 PowerShell，执行：
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\prepare-font.ps1
-   ```
-   该脚本从霞鹜文楷官方仓库获取字体和 OFL 许可证。若下载失败，可直接构建，安装后在设置中导入自己的字体。
-3. 在 Android Studio 选择 Open，打开含 `settings.gradle` 的工程目录。等待 Gradle 同步。工程使用 AGP 8.7.3、Gradle 8.9。如果 IDE 要求 Gradle 分发版本，请选 8.9。本工程未包含 Gradle Wrapper 的二进制文件；Android Studio 中可以在 Settings > Build, Execution, Deployment > Build Tools > Gradle 配置本机 Gradle 8.9（或使用下方方式二）。
-4. 菜单 Build > Build App Bundle(s) / APK(s) > Build APK(s)（不同 IDE 版本菜单文字可能略有变化）。或者使用已安装的 Gradle 8.9：`gradle :app:assembleDebug`。
-5. APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。传到三星平板，打开 APK，按系统提示允许该文件来源安装应用。调试 APK 已由 Android 构建工具使用调试签名签名，可侧载，不用于正式商店发布。之后若使用不同签名重新构建，可能无法覆盖安装；不要为解决签名冲突随意卸载含有笔迹的旧版。
-
-## 方式二：GitHub Actions 自动打包（电脑不装 Android Studio）
-1. 自己创建一个 GitHub 私有仓库，把解压后的工程内容（包括隐藏的 `.github` 目录）提交到仓库根目录。
-2. 先按 [SIGNING.md](SIGNING.md) 配置固定签名密钥；未配置时不会生成临时签名 APK。打开 Actions，选择 `Build Android APK`。推送 main/master 后自动运行，也可以点击 Run workflow 手动运行。
-3. 成功后在该次运行页面底部 Artifacts 下载 `yibi-android-apk-fixed` 压缩包，解压得到 `app-debug.apk`，传到平板安装。
-4. 免费构建额度、网络与仓库权限取决于 GitHub 设置。Actions 会执行单元测试、APK 编译、Android Lint 与签名证书一致性检查。固定签名配置见 [SIGNING.md](SIGNING.md)。
-
+##用法
+   去我的githubactions里下载apk
 ## 目录
 - `app/src/main/java/com/yibi/practice/MainActivity.java`：原生界面、手写画布、笔迹保存、导入导出。
 - `app/src/main/assets/books.json`：内置练习文本。
