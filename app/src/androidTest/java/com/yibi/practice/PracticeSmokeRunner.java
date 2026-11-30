@@ -55,7 +55,11 @@ public final class PracticeSmokeRunner extends Instrumentation {
         }
     }
     private void require(boolean value,String message){if(!value)throw new AssertionError(message);}
-    private void onMain(Runnable action){runOnMainSync(action);}
+    private void onMain(Runnable action){
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure=new java.util.concurrent.atomic.AtomicReference<>();
+        runOnMainSync(()->{try{action.run();}catch(Throwable error){failure.set(error);}});
+        if(failure.get()!=null)throw new AssertionError("Main-thread test assertion failed",failure.get());
+    }
     private void drain() throws Exception {activity.io.submit(()->{}).get(10,TimeUnit.SECONDS);waitForIdleSync();}
     private String read(File file) throws Exception {return new String(java.nio.file.Files.readAllBytes(file.toPath()),StandardCharsets.UTF_8);}
     private void write(File file,String data) throws Exception {activity.atomic(file,data.getBytes(StandardCharsets.UTF_8));}

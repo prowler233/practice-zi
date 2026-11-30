@@ -175,16 +175,14 @@ public final class MainActivity extends Activity {
         AlertDialog confirmation=new AlertDialog.Builder(this).setTitle(titles[scope])
             .setMessage(detail+"\n\n字帖、导入文件、字体和设置会保留。重置后可再次书写，此操作不可撤销。")
             .setNegativeButton("取消",null).setPositiveButton("确认重置",(dialog,which)->resetPractice(scope)).create();
-        confirmation.setOnShowListener(dialog->{
-            Button confirm=confirmation.getButton(AlertDialog.BUTTON_POSITIVE);
-            confirm.setTextColor(0xffae473e);
-            confirm.setEnabled(false);
-            // Prevent a rapid second tap from accepting a destructive dialog.
-            handler.postDelayed(()->{if(confirmation.isShowing())confirm.setEnabled(true);},700);
-            confirmation.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
-        });
         resetConfirmation=confirmation;
         confirmation.show();
+        Button confirm=confirmation.getButton(AlertDialog.BUTTON_POSITIVE);
+        confirm.setTextColor(0xffae473e);
+        confirm.setEnabled(false);
+        // Disable immediately, before another input event can be dispatched.
+        handler.postDelayed(()->{if(confirmation.isShowing())confirm.setEnabled(true);},700);
+        confirmation.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
     }
     void resetPractice(int scope) {
         if(resetting)return;
