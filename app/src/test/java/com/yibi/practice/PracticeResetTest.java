@@ -63,4 +63,29 @@ public class PracticeResetTest {
     @Test(expected=IllegalArgumentException.class) public void rejectsUnknownScope() throws Exception {
         File dir=ink();PracticeReset.targets(dir,99,"basic",new File(dir,"basic_0_6_0.json"),Collections.emptyList());
     }
+    @Test public void fontScopeKeepsOtherFontsBooksAndUnownedLegacyInk() throws Exception {
+        File dir=ink(),current=file(dir,"basic_font-system_0_6_0.json");
+        File target=file(dir,"basic_font-wenkai_0_6_0.json"),alternate=file(dir,"basic_font-wenkai_1_4_9.json");
+        File otherBook=file(dir,"other_font-wenkai_0_6_0.json"),legacy=file(dir,"basic_0_6_0.json");
+        File pending=new File(dir,"basic_font-wenkai_2_8_3.json");
+        Set<File> targets=PracticeReset.targets(dir,PracticeReset.FONT,"basic",current,Arrays.asList(pending),"wenkai",false);
+        assertEquals(3,targets.size());assertTrue(targets.containsAll(Arrays.asList(target,alternate,pending)));
+        assertFalse(targets.contains(current));assertFalse(targets.contains(otherBook));assertFalse(targets.contains(legacy));
+    }
+    @Test public void originalFontScopeIncludesLegacyBackupsWithoutTouchingOtherFonts() throws Exception {
+        File dir=ink(),current=file(dir,"basic_font-wenkai_0_6_0.json");
+        file(dir,"basic_2_8_5.json.bak");File legacy=new File(dir,"basic_2_8_5.json");
+        File other=file(dir,"basic_font-system_0_6_0.json");
+        PracticeReset.Result result=PracticeReset.apply(dir,PracticeReset.FONT,"basic",current,Collections.emptyList(),"wenkai",true,
+            f->Files.write(f.toPath(),"[]".getBytes(StandardCharsets.UTF_8)));
+        assertEquals(2,result.cleared.size());assertTrue(result.cleared.contains(legacy));assertTrue(result.failed.isEmpty());
+        assertEquals("[]",new String(Files.readAllBytes(legacy.toPath()),StandardCharsets.UTF_8));
+        assertEquals("old ink",new String(Files.readAllBytes(other.toPath()),StandardCharsets.UTF_8));
+    }
+    @Test public void fontPrefixBoundaryDoesNotResetSimilarlyNamedFonts() throws Exception {
+        File dir=ink(),current=file(dir,"basic_font-test_0_6_0.json");File similar=file(dir,"basic_font-test2_0_6_0.json");
+        Set<File> targets=PracticeReset.targets(dir,PracticeReset.FONT,"basic",current,Collections.emptyList(),"test",false);
+        assertEquals(Collections.singleton(current),targets);assertFalse(targets.contains(similar));
+    }
+
 }

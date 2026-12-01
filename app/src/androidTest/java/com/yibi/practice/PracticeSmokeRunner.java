@@ -155,7 +155,7 @@ public final class PracticeSmokeRunner extends Instrumentation {
         onMain(()->{
             require(activity.resetChooser.isShowing(),"Reset scope chooser did not open");
             android.widget.ListView options=activity.resetChooser.getListView();
-            options.performItemClick(options.getChildAt(1),1,options.getAdapter().getItemId(1));
+            options.performItemClick(options.getChildAt(2),2,options.getAdapter().getItemId(2));
         });
         waitForIdleSync();
         onMain(()->{
@@ -217,7 +217,18 @@ public final class PracticeSmokeRunner extends Instrumentation {
             require(Color.alpha(activity.sheet.ink.getPixel(400,100))>0,"Persisted cell reset changed other cells");
             activity.sheet.strokes.remove(activity.sheet.strokes.size()-1);activity.sheet.rebuildInk();
             require(Color.alpha(activity.sheet.ink.getPixel(100,100))>0,"Cell reset cannot be undone");
-        });drain();passed++;
+        });drain();
+        onMain(()->{
+            activity.sheet.strokes.clear();MainActivity.Stroke line=new MainActivity.Stroke(MainActivity.INK,8,false);
+            line.points.add(new MainActivity.Pt(100,100,1));line.points.add(new MainActivity.Pt(100,500,1));activity.sheet.strokes.add(line);activity.sheet.rebuildInk();activity.markDirty();
+            activity.beginRegionReset(true);activity.confirmCellReset(0);
+        });SystemClock.sleep(800);
+        onMain(()->activity.resetConfirmation.getButton(AlertDialog.BUTTON_POSITIVE).performClick());drain();
+        onMain(()->{
+            require(Color.alpha(activity.sheet.ink.getPixel(100,100))==0,"Row reset left ink in selected row");
+            require(Color.alpha(activity.sheet.ink.getPixel(100,400))>0,"Row reset erased another row");activity.loadPage();
+            require(Color.alpha(activity.sheet.ink.getPixel(100,100))==0&&Color.alpha(activity.sheet.ink.getPixel(100,400))>0,"Row reset was not preserved on reload");
+        });passed++;
     }
     private void testBookSettingsAndReference() throws Exception {
         onMain(()->{

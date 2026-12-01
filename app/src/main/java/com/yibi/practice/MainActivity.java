@@ -30,7 +30,7 @@ public final class MainActivity extends Activity {
     android.content.SharedPreferences prefs;
     Book book; int page=0, cols=6, mode=0, grid=0, opacity=27, color=INK; float width=4;
     boolean penOnly=true, eraser=false, pressure=false, changing=false, resetting=false;
-    boolean referenceVisible=true, selectingCell=false, full=false; int selectedCell=-1,navigationCell=-1;
+    boolean referenceVisible=true, selectingCell=false, selectingRow=false, full=false; int selectedCell=-1,navigationCell=-1;
     Button exitFull;
     Typeface practiceFont; LinearLayout root, bar, tools, bottom, sidebar, bookList; TextView title, counter, status;
     AlertDialog resetChooser,resetConfirmation,fontChooser,settingsDialog,fontNaming;
@@ -136,7 +136,7 @@ public final class MainActivity extends Activity {
             fontChooser.dismiss();nameFont(id,false);return true;
         });
     }
-    void loadBooks(){try{JSONArray a=new JSONArray(new String(readAll(getAssets().open("books.json"),2*1024*1024),StandardCharsets.UTF_8));for(int i=0;i<a.length();i++)books.add(new Book(a.getJSONObject(i)));File f=new File(libraryDir,"catalog.json");if(f.exists()){a=new JSONArray(readText(f));for(int i=0;i<a.length();i++)books.add(new Book(a.getJSONObject(i)));}}catch(Exception e){toast("字帖库读取失败："+e.getMessage());}if(books.isEmpty())try{books.add(new Book(new JSONObject().put("id","empty").put("title","空白练习纸").put("kind","blank")));}catch(Exception ignored){}}
+    void loadBooks(){try{JSONArray a=new JSONArray(new String(readAll(getAssets().open("books.json"),2*1024*1024),StandardCharsets.UTF_8));for(int i=0;i<a.length();i++){Book item=new Book(a.getJSONObject(i));if(!deletedBuiltins().contains(item.id))books.add(item);}File f=new File(libraryDir,"catalog.json");if(f.exists()){a=new JSONArray(readText(f));for(int i=0;i<a.length();i++)books.add(new Book(a.getJSONObject(i)));}}catch(Exception e){toast("字帖库读取失败："+e.getMessage());}if(books.isEmpty())try{books.add(new Book(new JSONObject().put("id","empty").put("title","空白练习纸").put("kind","blank")));}catch(Exception ignored){}}
     void persistBooks() throws Exception {JSONArray a=new JSONArray();for(Book b:books)if(b.custom)a.put(b.json());atomic(new File(libraryDir,"catalog.json"),a.toString().getBytes(StandardCharsets.UTF_8));}
     int capacity(){return cols*cols/(mode==1?2:1);} int total(){return book.kind.equals("blank")?100:book.kind.equals("text")?Math.max(1,(book.chars.length+capacity()-1)/capacity()):Math.max(1,book.pages);}
     String legacyPagePrefix(){return PracticePages.legacyPrefix(book.id,book.kind,mode,cols);}
@@ -215,49 +215,56 @@ public final class MainActivity extends Activity {
         savePrefs();
     }
     void showReset() {
-        if(selectingCell){selectingCell=false;selectedCell=-1;sheet.invalidate();refresh();return;}
+        if(selectingCell){selectingCell=false;selectingRow=false;selectedCell=-1;sheet.invalidate();refresh();return;}
         sheet.finishStroke();
         saveInk();
         resetChooser=new AlertDialog.Builder(this).setTitle("重新练习 · 选择重置范围")
-            .setItems(new String[]{"选择一格重写","当前页","当前字帖的全部笔迹","所有字帖的全部笔迹"},(dialog,scope)->{if(scope==0)beginCellReset();else confirmReset(scope-1);})
+            .setItems(new String[]{"选择一格重写","选择一行重写","当前页","本字帖的某个字体","本字帖全部字体","所有字帖"},(dialog,scope)->{switch(scope){case 0:beginCellReset();break;case 1:beginRegionReset(true);break;case 2:confirmReset(PracticeReset.PAGE);break;case 3:chooseResetFont();break;case 4:confirmReset(PracticeReset.BOOK);break;case 5:confirmReset(PracticeReset.ALL);break;}})
             .setNegativeButton("取消",null).show();
     }
-    void beginCellReset(){
+    void beginCellReset(){beginRegionReset(false);}
+    void beginRegionReset(boolean row){
         if(!book.kind.equals("text")&&!book.kind.equals("blank")){toast("单格重写适用于文字字帖和空白练习纸");return;}
-        sheet.finishStroke();selectingCell=true;selectedCell=-1;
-        refresh();sheet.invalidate();toast("请点选要重写的一格；再点重置可取消");
+        sheet.finishStroke();selectingCell=true;selectingRow=row;selectedCell=-1;navigationCell=-1;
+        refresh();sheet.invalidate();toast(row?"请点选要重写的一行；再点重置可取消":"请点选要重写的一格；再点重置可取消");
     }
     void confirmCellReset(int cellIndex){
         selectedCell=cellIndex;sheet.invalidate();
-        final File target=pageFile();final int targetCols=cols;
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("重写这一格？")
-            .setMessage("清除「"+book.title+"」第 "+(page+1)+" 页，第 "+(cellIndex/cols+1)+" 行、第 "+(cellIndex%cols+1)+" 列的笔迹。其他格子会保留。")
+        final File target=pageFile();final int targetCols=cols;final boolean row=selectingRow;
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(row?"重写这一行？":"重写这一格？")
+            .setMessage("清除「"+book.title+"」字体「"+fontLabel+"」第 "+(page+1)+" 页，第 "+(cellIndex/cols+1)+" 行"+(row?"的笔迹。其他行会保留。":"、第 "+(cellIndex%cols+1)+" 列的笔迹。其他格子会保留。"))
             .setNegativeButton("取消",null).setPositiveButton("确认重置",(d,w)->{
                 if(!pageFile().equals(target)||cols!=targetCols)return;
                 sheet.finishStroke();
-                float cell=(Sheet.N-56f)/cols,x=28+(cellIndex%cols)*cell,y=28+(cellIndex/cols)*cell;
-                Stroke clear=new Stroke(0,0,true);clear.clearRect=new float[]{x,y,x+cell,y+cell};
+                float cell=(Sheet.N-56f)/cols,x=row?28:28+(cellIndex%cols)*cell,y=28+(cellIndex/cols)*cell;
+                Stroke clear=new Stroke(0,0,true);clear.clearRect=new float[]{x,y,row?Sheet.N-28:x+cell,y+cell};
                 sheet.strokes.add(clear);sheet.rebuildInk();markDirty();saveInk();
-                toast("这一格已重置，可以重新练习");
+                toast(row?"这一行已重置，可以重新练习":"这一格已重置，可以重新练习");
             }).create();
         resetConfirmation=dialog;
-        dialog.setOnDismissListener(d->{selectingCell=false;selectedCell=-1;sheet.invalidate();refresh();});
+        dialog.setOnDismissListener(d->{selectingCell=false;selectingRow=false;selectedCell=-1;sheet.invalidate();refresh();});
         dialog.show();Button confirm=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         confirm.setEnabled(false);confirm.setTextColor(0xffae473e);
         handler.postDelayed(()->{if(dialog.isShowing())confirm.setEnabled(true);},700);
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
     }
     void toggleReference(){sheet.finishStroke();referenceVisible=!referenceVisible;sheet.rebuildGuide();savePrefs();updateButtons();}
-    void confirmReset(int scope) {
-        final String[] titles={"重置当前页？","重置当前字帖？","重置全部练习笔迹？"};
-        String detail=scope==PracticeReset.PAGE
+    void chooseResetFont(){
+        LinkedHashMap<String,String> options=fontOptions();ArrayList<String> ids=new ArrayList<>(options.keySet());
+        new AlertDialog.Builder(this).setTitle("选择要重置笔迹的字体")
+            .setItems(options.values().toArray(new String[0]),(d,i)->confirmReset(PracticeReset.FONT,ids.get(i),options.get(ids.get(i)))).setNegativeButton("取消",null).show();
+    }
+    void confirmReset(int scope){confirmReset(scope,selectedFont,fontLabel);}
+    void confirmReset(int scope,String resetFont,String resetLabel) {
+        final String[] titles={"重置当前页？","重置当前字帖？","重置全部练习笔迹？","重置本字帖的这个字体？"};
+        String detail=scope==PracticeReset.FONT?"仅清除「"+book.title+"」字体「"+resetLabel+"」所有页面、练习模式和格数下的笔迹。其他字体会保留。":scope==PracticeReset.PAGE
             ?"将清除「"+book.title+"」当前字体「"+fontLabel+"」、模式、格数下第 "+(page+1)+" 页的笔迹。"
             :scope==PracticeReset.BOOK
             ?"将清除「"+book.title+"」所有字体、所有页面、所有练习模式和格数下的笔迹。"
             :"将清除所有字帖、所有字体、所有页面、所有练习模式和格数下的笔迹。";
         AlertDialog confirmation=new AlertDialog.Builder(this).setTitle(titles[scope])
             .setMessage(detail+"\n\n字帖、导入文件、字体和设置会保留。重置后可再次书写，此操作不可撤销。")
-            .setNegativeButton("取消",null).setPositiveButton("确认重置",(dialog,which)->resetPractice(scope)).create();
+            .setNegativeButton("取消",null).setPositiveButton("确认重置",(dialog,which)->resetPractice(scope,resetFont)).create();
         resetConfirmation=confirmation;
         confirmation.show();
         Button confirm=confirmation.getButton(AlertDialog.BUTTON_POSITIVE);
@@ -267,17 +274,18 @@ public final class MainActivity extends Activity {
         handler.postDelayed(()->{if(confirmation.isShowing())confirm.setEnabled(true);},700);
         confirmation.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
     }
-    void resetPractice(int scope) {
+    void resetPractice(int scope){resetPractice(scope,selectedFont);}
+    void resetPractice(int scope,String resetFont) {
         if(resetting)return;
         flush();
         final File current=pageFile();
-        final String bookId=book.id;
+        final String bookId=book.id;final boolean includeLegacy=resetFont.equals(legacyOwner());
         final ArrayList<File> pendingFiles=new ArrayList<>();
         for(PendingInk snapshot:pendingInk.values())pendingFiles.add(snapshot.file);
         resetting=true;
         ProgressDialog progress=ProgressDialog.show(this,"重新练习","正在重置笔迹…",true,false);
         io.execute(()->{
-            PracticeReset.Result result=PracticeReset.apply(inkDir,scope,bookId,current,pendingFiles,
+            PracticeReset.Result result=PracticeReset.apply(inkDir,scope,bookId,current,pendingFiles,resetFont,includeLegacy,
                 file->atomic(file,"[]".getBytes(StandardCharsets.UTF_8)));
             handler.post(()->{
                 for(File file:result.cleared)pendingInk.remove(file.getPath());
@@ -289,7 +297,7 @@ public final class MainActivity extends Activity {
                     sheet.strokes.clear();sheet.active=null;sheet.pointer=-1;
                     sheet.rebuildInk();
                 }
-                if(result.failed.isEmpty()&&scope!=PracticeReset.PAGE){page=0;loadPage();}
+                if(result.failed.isEmpty()&&(scope==PracticeReset.BOOK||scope==PracticeReset.ALL||scope==PracticeReset.FONT&&selectedFont.equals(resetFont))){page=0;loadPage();}
                 else {updateButtons();savePrefs();}
                 toast(result.failed.isEmpty()?"笔迹已重置，可以重新练习":"部分笔迹未能重置，请重试；字帖文件未删除");
             });
@@ -298,7 +306,7 @@ public final class MainActivity extends Activity {
     void switchBook(Book b){flush();migratePracticeSettings();book=b;loadBookSettings();page=rememberedPage();loadPage();}
     void move(int n){if(n<0||n>=total()||n==page)return;flush();page=n;loadPage();}
     void changeLayout(int newMode,int newCols){if(mode==newMode&&cols==newCols)return;flush();if(mode!=newMode)referenceVisible=newMode!=2;mode=newMode;cols=newCols;page=rememberedPage();loadPage();}
-    void loadPage(){selectingCell=false;selectedCell=-1;navigationCell=-1;dirty=false;if(source!=null){source.recycle();source=null;}try{if(book.kind.equals("pdf")){try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(new File(libraryDir,book.id+".data"),ParcelFileDescriptor.MODE_READ_ONLY);PdfRenderer renderer=new PdfRenderer(fd);PdfRenderer.Page p=renderer.openPage(page)){int w=p.getWidth(),h=p.getHeight();float k=1400f/Math.max(w,h);source=Bitmap.createBitmap(Math.max(1,Math.round(w*k)),Math.max(1,Math.round(h*k)),Bitmap.Config.ARGB_8888);source.eraseColor(Color.WHITE);p.render(source,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);}}else if(book.kind.equals("image"))source=decodeImage(new File(libraryDir,book.id+".data"));}catch(Exception e){toast("字帖页面无法打开："+e.getMessage());}
+    void loadPage(){selectingCell=false;selectingRow=false;selectedCell=-1;navigationCell=-1;dirty=false;if(source!=null){source.recycle();source=null;}try{if(book.kind.equals("pdf")){try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(new File(libraryDir,book.id+".data"),ParcelFileDescriptor.MODE_READ_ONLY);PdfRenderer renderer=new PdfRenderer(fd);PdfRenderer.Page p=renderer.openPage(page)){int w=p.getWidth(),h=p.getHeight();float k=1400f/Math.max(w,h);source=Bitmap.createBitmap(Math.max(1,Math.round(w*k)),Math.max(1,Math.round(h*k)),Bitmap.Config.ARGB_8888);source.eraseColor(Color.WHITE);p.render(source,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);}}else if(book.kind.equals("image"))source=decodeImage(new File(libraryDir,book.id+".data"));}catch(Exception e){toast("字帖页面无法打开："+e.getMessage());}
         sheet.strokes.clear();sheet.active=null;sheet.pointer=-1;sheet.resetZoom();try{File f=pageFile();PendingInk queued=pendingInk.get(f.getPath());if(queued!=null){sheet.strokes.addAll(queued.strokes);}else {File legacy=new File(inkDir,legacyPagePrefix()+"_"+page+".json");f=PracticePages.source(f,legacy,selectedFont,legacyOwner());if(PracticePages.saved(f)){JSONArray a=new JSONArray(new String(readAll(new AtomicFile(f).openRead(),40*1024*1024),StandardCharsets.UTF_8));for(int i=0;i<a.length();i++)sheet.strokes.add(new Stroke(a.getJSONObject(i)));}}}catch(Exception e){toast("笔迹读取失败，原文件仍保留");}
         sheet.rebuildGuide();sheet.rebuildInk();refresh();savePrefs();}
     Bitmap decodeImage(File f){BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;BitmapFactory.decodeFile(f.toString(),o);if(o.outWidth<=0||o.outHeight<=0)return null;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1800)o.inSampleSize*=2;o.inJustDecodeBounds=false;return BitmapFactory.decodeFile(f.toString(),o);}
@@ -379,9 +387,9 @@ public final class MainActivity extends Activity {
     }
     void manageBook(Book item){
         boolean hidden=hiddenBooks().contains(item.id);String visibility=hidden?"恢复显示":"隐藏";
-        String[] actions=item.custom?new String[]{"重命名",visibility,"删除"}:new String[]{visibility};
+        String[] actions=item.custom?new String[]{"重命名",visibility,"删除"}:new String[]{visibility,"删除"};
         new AlertDialog.Builder(this).setTitle(item.title).setItems(actions,(d,i)->{
-            if(item.custom&&i==0)renameBook(item);else if(item.custom&&i==2)confirmDeleteBook(item);else setBookHidden(item,!hidden);
+            if(item.custom&&i==0)renameBook(item);else if(item.custom&&i==2||!item.custom&&i==1)confirmDeleteBook(item);else setBookHidden(item,!hidden);
         }).setNegativeButton("取消",null).show();
     }
     void setBookHidden(Book item,boolean hide){
@@ -399,22 +407,28 @@ public final class MainActivity extends Activity {
         });
     }
     void confirmDeleteBook(Book item){
-        if(!item.custom)return;
+        if(item.id.equals("empty")&&!item.custom){toast("这是没有字帖时的空白练习页");return;}
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("删除「"+item.title+"」？")
-            .setMessage("将删除这本自定义字帖及其所有字体下的笔迹，不可撤销。导入的字体文件和其他字帖会保留。")
+            .setMessage("将删除这本字帖及其所有字体下的笔迹，不可撤销。后续更新不会自动恢复。导入的字体文件和其他字帖会保留。")
             .setNegativeButton("取消",null).setPositiveButton("确认删除",(d,w)->deleteBook(item)).create();dialog.show();
         Button confirm=dialog.getButton(AlertDialog.BUTTON_POSITIVE);confirm.setEnabled(false);confirm.setTextColor(0xffae473e);
         handler.postDelayed(()->{if(dialog.isShowing())confirm.setEnabled(true);},700);dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
     }
+    Set<String> deletedBuiltins(){return new HashSet<>(prefs.getStringSet("deletedBuiltins",Collections.emptySet()));}
     void deleteBook(Book item){
-        if(!item.custom||!books.contains(item))return;flush();int position=books.indexOf(item);books.remove(item);
-        try{persistBooks();}catch(Exception error){books.add(position,item);toast("删除失败，字帖仍保留");return;}
+        if(!books.contains(item)||item.id.equals("empty")&&!item.custom)return;flush();int position=books.indexOf(item);books.remove(item);
+        boolean fallback=books.isEmpty();
+        if(fallback)try{books.add(new Book(new JSONObject().put("id","empty").put("title","空白练习页").put("kind","blank")));}catch(JSONException error){books.add(item);return;}
+        Set<String> previous=deletedBuiltins();
+        try{
+            if(item.custom)persistBooks();
+            else {Set<String> deleted=new HashSet<>(previous);deleted.add(item.id);if(!prefs.edit().putStringSet("deletedBuiltins",deleted).commit())throw new IOException("删除记录未保存");}
+        }catch(Exception error){if(fallback)books.clear();books.add(position,item);prefs.edit().putStringSet("deletedBuiltins",previous).apply();toast("删除失败，字帖仍保留");return;}
         Set<String> hidden=hiddenBooks();hidden.remove(item.id);prefs.edit().putStringSet("hiddenBooks",hidden).apply();
-        // Avoid flushing the deleted book a second time after its queued cleanup.
         if(book==item){book=visibleBooks().get(0);loadBookSettings();page=rememberedPage();loadPage();}else refresh();
         pendingInk.entrySet().removeIf(entry->entry.getValue().file.getName().startsWith(item.id+"_"));
         io.execute(()->{new File(libraryDir,item.id+".data").delete();File[] files=inkDir.listFiles();if(files!=null)for(File file:files)if(file.getName().startsWith(item.id+"_"))file.delete();});
-        toast("自定义字帖已删除");
+        toast("字帖已删除");
     }
     void jump(){EditText e=new EditText(this);e.setInputType(2);e.setText(String.valueOf(page+1));new AlertDialog.Builder(this).setTitle("跳转页码（1–"+total()+"）").setView(e).setNegativeButton("取消",null).setPositiveButton("跳转",(d,w)->{try{int p=Integer.parseInt(e.getText().toString());if(p<1||p>total())toast("页码超出范围");else move(p-1);}catch(Exception x){toast("请输入页码");}}).show();}
     void showOpacity(){SeekBar s=new SeekBar(this);s.setMax(100);s.setProgress(opacity);s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){savePrefs();}public void onProgressChanged(SeekBar b,int i,boolean u){opacity=i;sheet.rebuildGuide();}});new AlertDialog.Builder(this).setTitle("范字深浅").setView(s).setPositiveButton("完成",(d,w)->savePrefs()).show();}
@@ -560,9 +574,9 @@ public final class MainActivity extends Activity {
             }
             int highlight=selectedCell>=0?selectedCell:navigationCell;
             if(highlight>=0){
-                float cell=(N-56f)/cols,x=28+(highlight%cols)*cell,y=28+(highlight/cols)*cell;
+                boolean row=selectingRow&&selectedCell>=0;float cell=(N-56f)/cols,x=row?28:28+(highlight%cols)*cell,y=28+(highlight/cols)*cell;
                 paint.reset();paint.setColor(0x55386452);
-                canvas.drawRect(left()+x*side()/N,top()+y*side()/N,left()+(x+cell)*side()/N,top()+(y+cell)*side()/N,paint);
+                canvas.drawRect(left()+x*side()/N,top()+y*side()/N,left()+(row?N-28:x+cell)*side()/N,top()+(y+cell)*side()/N,paint);
             }
             canvas.restore();
         }
@@ -573,7 +587,7 @@ public final class MainActivity extends Activity {
                 if(a==MotionEvent.ACTION_UP){float x=localX(e.getX(i)),y=localY(e.getY(i)),cell=(N-56f)/cols;
                     if(x>=28&&x<N-28&&y>=28&&y<N-28)confirmCellReset((int)((y-28)/cell)*cols+(int)((x-28)/cell));
                 }
-                if(a==MotionEvent.ACTION_CANCEL){selectingCell=false;selectedCell=-1;refresh();invalidate();}
+                if(a==MotionEvent.ACTION_CANCEL){selectingCell=false;selectingRow=false;selectedCell=-1;refresh();invalidate();}
                 return true;
             }
             if(a==MotionEvent.ACTION_CANCEL){cancelStroke();return true;}if(pointer==-1&&penOnly&&!stylus(e,i)&&(penHovering||SystemClock.uptimeMillis()<penGuardUntil)){fingers=false;multi=false;return true;}

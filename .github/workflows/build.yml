@@ -8,6 +8,8 @@ on:
         default: false
   push:
     branches: [main, master]
+permissions:
+  contents: write
 jobs:
   apk:
     runs-on: ubuntu-24.04
@@ -98,14 +100,14 @@ jobs:
           path: app/build/reports/smoke/
           if-no-files-found: ignore
       - name: Upload lint reports
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: android-lint-reports
           path: app/build/reports/lint-results-debug.*
           if-no-files-found: ignore
       - name: Upload test results
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: android-unit-test-results
@@ -114,5 +116,19 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: yibi-android-apk-${{ steps.signing.outputs.mode }}
-          path: app/build/outputs/apk/debug/app-debug.apk*
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+      - name: Publish APK direct download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          YIBI_TAG: v1.0.${{ github.run_number }}
+          YIBI_SHA: ${{ github.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/yibi-release"
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/yibi-release/yibi.apk"
+          if gh release view "$YIBI_TAG" >/dev/null 2>&1; then
+            gh release upload "$YIBI_TAG" "$RUNNER_TEMP/yibi-release/yibi.apk" --clobber
+          else
+            gh release create "$YIBI_TAG" "$RUNNER_TEMP/yibi-release/yibi.apk" --target "$YIBI_SHA" --title "一笔 $YIBI_TAG" --notes "Android APK 安装包。"
+          fi
