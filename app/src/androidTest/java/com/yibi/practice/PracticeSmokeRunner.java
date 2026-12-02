@@ -116,7 +116,12 @@ public final class PracticeSmokeRunner extends Instrumentation {
         passed++;
     }
     private void testRawSamplesAndPendingPage() throws Exception {
-        onMain(this::stroke);
+        onMain(()->{
+            touch(MotionEvent.ACTION_DOWN,.25f);touch(MotionEvent.ACTION_MOVE,.3f);
+            android.graphics.Bitmap live=android.graphics.Bitmap.createBitmap(activity.sheet.getWidth(),activity.sheet.getHeight(),android.graphics.Bitmap.Config.ARGB_8888);
+            activity.sheet.draw(new android.graphics.Canvas(live));live.recycle();
+            touch(MotionEvent.ACTION_UP,.35f);
+        });
         require(activity.sheet.strokes.size()==1,"Pen stroke not committed");
         MainActivity.Stroke stroke=activity.sheet.strokes.get(0);
         require(stroke.points.size()==3,"Real samples were dropped or invented");
@@ -257,7 +262,12 @@ public final class PracticeSmokeRunner extends Instrumentation {
             activity.changeLayout(0,4);activity.grid=2;activity.opacity=66;activity.width=3;activity.savePrefs();stroke();activity.saveInk();
             activity.selectFont("wenkai");require(activity.sheet.strokes.size()==1&&activity.grid==1&&activity.opacity==33&&activity.width==5,"First font lost its ink or settings");
             activity.selectFont("system");require(activity.sheet.strokes.size()==1&&activity.grid==2&&activity.opacity==66&&activity.width==3,"Second font lost its ink or settings");
-            activity.setFullScreen(true);require(activity.bar.getVisibility()==android.view.View.GONE&&activity.bottom.getVisibility()==android.view.View.GONE&&activity.exitFull.getVisibility()==android.view.View.VISIBLE,"Full screen leaves navigation chrome visible");activity.setFullScreen(false);
+            activity.setFullScreen(true);require(activity.bar.getVisibility()==android.view.View.GONE&&activity.bottom.getVisibility()==android.view.View.GONE&&activity.exitFull.getVisibility()==android.view.View.VISIBLE,"Full screen leaves navigation chrome visible");
+            require(activity.fullNavigation.getVisibility()==android.view.View.VISIBLE,"Full screen paging controls are missing");
+            activity.switchBook(activity.books.get(0));activity.selectFont("wenkai");activity.changeLayout(0,4);activity.move(0);
+            require(!activity.fullPrev.isEnabled(),"First-page back control is enabled");
+            activity.fullNext.performClick();require(activity.page==1&&activity.fullPrev.isEnabled(),"Full-screen next page failed");
+            activity.fullPrev.performClick();require(activity.page==0,"Full-screen previous page failed");activity.setFullScreen(false);
         });drain();
         onMain(()->{
             try{

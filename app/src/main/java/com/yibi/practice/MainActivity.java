@@ -31,7 +31,7 @@ public final class MainActivity extends Activity {
     Book book; int page=0, cols=6, mode=0, grid=0, opacity=27, color=INK; float width=4;
     boolean penOnly=true, eraser=false, pressure=false, changing=false, resetting=false;
     boolean referenceVisible=true, selectingCell=false, selectingRow=false, full=false; int selectedCell=-1,navigationCell=-1;
-    Button exitFull;
+    Button exitFull,fullPrev,fullNext;LinearLayout fullNavigation;TextView fullCounter;
     Typeface practiceFont; LinearLayout root, bar, tools, bottom, sidebar, bookList; TextView title, counter, status;
     AlertDialog resetChooser,resetConfirmation,fontChooser,settingsDialog,fontNaming;
     Button prev,next,undo,pen,erase; Spinner modeSpinner,gridSpinner,colsSpinner; CheckBox referenceToggle; Sheet sheet;
@@ -53,7 +53,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onCreate(Bundle state){super.onCreate(state);prefs=getSharedPreferences("practice",MODE_PRIVATE);inkDir=new File(getFilesDir(),"ink");inkDir.mkdirs();libraryDir=new File(getFilesDir(),"books");libraryDir.mkdirs();
         cols=prefs.getInt("cols",6);mode=prefs.getInt("mode",0);grid=prefs.getInt("grid",0);opacity=prefs.getInt("opacity",27);color=prefs.getInt("color",INK);width=prefs.getFloat("width",4);penOnly=prefs.getBoolean("penOnly",true);pressure=prefs.getBoolean("pressure",false);
-        loadBooks();migratePracticeSettings();book=books.get(0);for(Book b:books)if(b.id.equals(prefs.getString("book","basic")))book=b;if(hiddenBooks().contains(book.id))book=visibleBooks().get(0);loadBookSettings();page=rememberedPage();buildUI();loadPage();setFullScreen(prefs.getBoolean("fullScreen",false));if(state==null)receiveFile(getIntent());}
+        loadBooks();migratePracticeSettings();book=books.get(0);for(Book b:books)if(b.id.equals(prefs.getString("book","basic")))book=b;if(hiddenBooks().contains(book.id))book=visibleBooks().get(0);loadBookSettings();page=rememberedPage();buildUI();preferSmoothDisplay();loadPage();setFullScreen(prefs.getBoolean("fullScreen",false));if(state==null)receiveFile(getIntent());}
     int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     static byte[] readAll(InputStream in,int max) throws IOException {try(InputStream src=in;ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;while((n=src.read(b))!=-1){if(out.size()+n>max)throw new IOException("文件过大");out.write(b,0,n);}return out.toByteArray();}}
@@ -326,15 +326,28 @@ public final class MainActivity extends Activity {
         add(row,undo);add(row,button("重置",this::showReset));
         tools.addView(scrollRow(row));root.addView(tools,new LinearLayout.LayoutParams(-1,-2));
         sheet=new Sheet();FrameLayout canvasArea=new FrameLayout(this);canvasArea.addView(sheet,new FrameLayout.LayoutParams(-1,-1));
-        exitFull=button("退出全屏",()->setFullScreen(false));FrameLayout.LayoutParams exitParams=new FrameLayout.LayoutParams(-2,dp(44),Gravity.TOP|Gravity.END);canvasArea.addView(exitFull,exitParams);exitFull.setVisibility(View.GONE);root.addView(canvasArea,new LinearLayout.LayoutParams(-1,0,1));
+        exitFull=button("退出全屏",()->setFullScreen(false));FrameLayout.LayoutParams exitParams=new FrameLayout.LayoutParams(-2,dp(44),Gravity.TOP|Gravity.END);canvasArea.addView(exitFull,exitParams);exitFull.setVisibility(View.GONE);
+        fullNavigation=horizontal();fullNavigation.setGravity(Gravity.CENTER);fullNavigation.setBackgroundColor(PAPER);
+        fullPrev=button("‹ 上一页",()->move(page-1));fullNext=button("下一页 ›",()->move(page+1));
+        fullCounter=label("",13,INK);fullCounter.setGravity(Gravity.CENTER);fullCounter.setMinWidth(dp(88));fullCounter.setOnClickListener(v->showNavigation());
+        add(fullNavigation,fullPrev);add(fullNavigation,fullCounter);add(fullNavigation,fullNext);
+        FrameLayout.LayoutParams navigationParams=new FrameLayout.LayoutParams(-2,dp(44),Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);canvasArea.addView(fullNavigation,navigationParams);fullNavigation.setVisibility(View.GONE);
+        for(View control:new View[]{fullPrev,fullNext,fullCounter,exitFull})control.setOnTouchListener((v,event)->sheet.pointer!=-1);
+        root.addView(canvasArea,new LinearLayout.LayoutParams(-1,0,1));
         bottom=horizontal();prev=button("‹ 上一页",()->move(page-1));next=button("下一页 ›",()->move(page+1));add(bottom,prev);counter=label("1 / 1",15,INK);counter.setGravity(Gravity.CENTER);weighted(bottom,counter);counter.setOnClickListener(v->showNavigation());add(bottom,next);root.addView(bottom,new LinearLayout.LayoutParams(-1,-2));status=label("",12,MUTED);status.setGravity(Gravity.CENTER);}
     HorizontalScrollView scrollRow(LinearLayout row){HorizontalScrollView h=new HorizontalScrollView(this);h.setHorizontalScrollBarEnabled(false);h.addView(row);return h;}
-    void refresh(){changing=true;title.setText("一笔 · "+book.title);counter.setText((page+1)+" / "+total()+" · 目录/查找");prev.setEnabled(page>0);next.setEnabled(page+1<total());
+    void refresh(){changing=true;title.setText("一笔 · "+book.title);counter.setText((page+1)+" / "+total()+" · 目录/查找");prev.setEnabled(page>0);next.setEnabled(page+1<total());fullPrev.setEnabled(page>0);fullNext.setEnabled(page+1<total());fullCounter.setText((page+1)+" / "+total()+" ▾");
         if(modeSpinner!=null){modeSpinner.setSelection(mode);colsSpinner.setSelection((cols-4)/2);gridSpinner.setSelection(grid);modeSpinner.setEnabled(book.kind.equals("text"));colsSpinner.setEnabled(book.kind.equals("text")||book.kind.equals("blank"));gridSpinner.setEnabled(book.kind.equals("text")||book.kind.equals("blank"));}
         changing=false;if(referenceToggle!=null)referenceToggle.setChecked(referenceVisible);status.setText(selectingCell?"点选一格重写 · 再点重置取消":(penOnly?"S Pen 模式 · 手指翻页/缩放":"手指与笔均可书写")+" · "+fontLabel+" · 本地自动保存");updateButtons();}
     void updateButtons(){if(sheet==null||undo==null)return;undo.setEnabled(!sheet.strokes.isEmpty());pen.setText(eraser?"笔":"笔 ✓");erase.setText(eraser?"橡皮 ✓":"橡皮");}
     void setFullScreen(boolean enabled){
-        sheet.finishStroke();full=enabled;bar.setVisibility(full?View.GONE:View.VISIBLE);tools.setVisibility(full?View.GONE:View.VISIBLE);bottom.setVisibility(full?View.GONE:View.VISIBLE);exitFull.setVisibility(full?View.VISIBLE:View.GONE);applyFullScreen();prefs.edit().putBoolean("fullScreen",full).apply();
+        sheet.finishStroke();full=enabled;bar.setVisibility(full?View.GONE:View.VISIBLE);tools.setVisibility(full?View.GONE:View.VISIBLE);bottom.setVisibility(full?View.GONE:View.VISIBLE);exitFull.setVisibility(full?View.VISIBLE:View.GONE);fullNavigation.setVisibility(full?View.VISIBLE:View.GONE);
+        FrameLayout.LayoutParams canvasParams=(FrameLayout.LayoutParams)sheet.getLayoutParams();canvasParams.bottomMargin=full?dp(48):0;sheet.setLayoutParams(canvasParams);applyFullScreen();prefs.edit().putBoolean("fullScreen",full).apply();
+    }
+    void preferSmoothDisplay(){
+        Display display=getWindowManager().getDefaultDisplay();Display.Mode current=display.getMode();float refresh=current.getRefreshRate();
+        for(Display.Mode mode:display.getSupportedModes())if(mode.getPhysicalWidth()==current.getPhysicalWidth()&&mode.getPhysicalHeight()==current.getPhysicalHeight())refresh=Math.max(refresh,mode.getRefreshRate());
+        WindowManager.LayoutParams attributes=getWindow().getAttributes();attributes.preferredRefreshRate=refresh;getWindow().setAttributes(attributes);
     }
     void applyFullScreen(){getWindow().getDecorView().setSystemUiVisibility(full?View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);}
     @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused&&full)applyFullScreen();}
@@ -514,9 +527,9 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy(){for(AlertDialog dialog:new AlertDialog[]{resetChooser,resetConfirmation,fontChooser,settingsDialog,fontNaming})if(dialog!=null&&dialog.isShowing())dialog.dismiss();handler.removeCallbacks(deferredSave);io.shutdown();if(exportBitmap!=null)exportBitmap.recycle();super.onDestroy();}
 
     static class Pt {float x,y,p;Pt(float x,float y,float p){this.x=x;this.y=y;this.p=p;}}
-    static class Stroke {int color;float width;boolean erase;float[] clearRect;ArrayList<Pt> points=new ArrayList<>();Stroke(int c,float w,boolean e){color=c;width=w;erase=e;}Stroke(JSONObject j)throws JSONException{color=j.getInt("c");width=(float)j.getDouble("w");erase=j.getBoolean("e");JSONArray rect=j.optJSONArray("rect");if(rect!=null&&rect.length()==4){clearRect=new float[4];for(int k=0;k<4;k++)clearRect[k]=(float)rect.getDouble(k);}JSONArray a=j.getJSONArray("p");for(int i=0;i<a.length();i++){JSONArray p=a.getJSONArray(i);points.add(new Pt((float)p.getDouble(0),(float)p.getDouble(1),(float)p.getDouble(2)));}}JSONObject json()throws JSONException{JSONArray a=new JSONArray();for(Pt p:points)a.put(new JSONArray().put((double)p.x).put((double)p.y).put((double)p.p));JSONObject j=new JSONObject().put("c",color).put("w",(double)width).put("e",erase).put("p",a);if(clearRect!=null){JSONArray rect=new JSONArray();for(float v:clearRect)rect.put((double)v);j.put("rect",rect);}return j;}}
+    static class Stroke {int color,renderer=1;float width;boolean erase;float[] clearRect;ArrayList<Pt> points=new ArrayList<>();Stroke(int c,float w,boolean e){color=c;width=w;erase=e;}Stroke(JSONObject j)throws JSONException{renderer=j.optInt("v",0);color=j.getInt("c");width=(float)j.getDouble("w");erase=j.getBoolean("e");JSONArray rect=j.optJSONArray("rect");if(rect!=null&&rect.length()==4){clearRect=new float[4];for(int k=0;k<4;k++)clearRect[k]=(float)rect.getDouble(k);}JSONArray a=j.getJSONArray("p");for(int i=0;i<a.length();i++){JSONArray p=a.getJSONArray(i);points.add(new Pt((float)p.getDouble(0),(float)p.getDouble(1),(float)p.getDouble(2)));}}JSONObject json()throws JSONException{JSONArray a=new JSONArray();for(Pt p:points)a.put(new JSONArray().put((double)p.x).put((double)p.y).put((double)p.p));JSONObject j=new JSONObject().put("v",renderer).put("c",color).put("w",(double)width).put("e",erase).put("p",a);if(clearRect!=null){JSONArray rect=new JSONArray();for(float v:clearRect)rect.put((double)v);j.put("rect",rect);}return j;}}
     final class Sheet extends View {
-        static final int N=1440;final Bitmap guide=Bitmap.createBitmap(N,N,Bitmap.Config.ARGB_8888),ink=Bitmap.createBitmap(N,N,Bitmap.Config.ARGB_8888);final Canvas g=new Canvas(guide),ic=new Canvas(ink);final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);final ArrayList<Stroke> strokes=new ArrayList<>();Stroke active;int pointer=-1;float zoom=1,panX=0,panY=0,downX,downY,lastX,lastY;boolean fingers=false,multi=false,penHovering=false;long penGuardUntil;final RectF drawingBounds=new RectF();ScaleGestureDetector scale;
+        static final int N=1440;final Bitmap guide=Bitmap.createBitmap(N,N,Bitmap.Config.ARGB_8888),ink=Bitmap.createBitmap(N,N,Bitmap.Config.ARGB_8888);final Canvas g=new Canvas(guide),ic=new Canvas(ink);final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);final ArrayList<Stroke> strokes=new ArrayList<>();Stroke active;int pointer=-1;float zoom=1,panX=0,panY=0,downX,downY,lastX,lastY;boolean fingers=false,multi=false,penHovering=false;long penGuardUntil;final RectF drawingBounds=new RectF();final Path replayPath=new Path();final ArrayList<Path> liveChunks=new ArrayList<>();int liveChunkCount,liveChunkPoints;final float[] quad=new float[8];boolean activeStylus;ScaleGestureDetector scale;
         Sheet(){super(MainActivity.this);setContentDescription("手写练习画布");setFocusable(true);scale=new ScaleGestureDetector(MainActivity.this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){public boolean onScale(ScaleGestureDetector d){float old=zoom;float x=d.getFocusX(),y=d.getFocusY();float nx=localX(x),ny=localY(y);zoom=Math.max(1,Math.min(4,zoom*d.getScaleFactor()));panX=x-(getWidth()-side())/2-nx*side()/N;panY=y-(getHeight()-side())/2-ny*side()/N;clampPan();invalidate();return true;}});}
         float side(){return Math.max(1,Math.min(getWidth(),getHeight())-dp(8))*zoom;}float left(){return (getWidth()-side())/2+panX;}float top(){return(getHeight()-side())/2+panY;}float localX(float x){return(x-left())*N/side();}float localY(float y){return(y-top())*N/side();}float clamp(float f){return Math.max(0,Math.min(N,f));}
         void clampPan(){float maxX=Math.max(0,(side()-Math.min(getWidth(),getHeight())+dp(8))/2);panX=Math.max(-maxX,Math.min(maxX,panX));panY=Math.max(-maxX,Math.min(maxX,panY));}
@@ -524,32 +537,55 @@ public final class MainActivity extends Activity {
         void rebuildGuide(){g.drawColor(PAPER);paint.reset();paint.setAntiAlias(true);paint.setFilterBitmap(true);if(book.kind.equals("pdf")||book.kind.equals("image")){if(referenceVisible&&source!=null){float k=Math.min((float)N/source.getWidth(),(float)N/source.getHeight());float w=source.getWidth()*k,h=source.getHeight()*k;paint.setAlpha(Math.round(255*opacity/100f));g.drawBitmap(source,null,new RectF((N-w)/2,(N-h)/2,(N+w)/2,(N+h)/2),paint);paint.setAlpha(255);}invalidate();return;}
             float margin=28,cell=(N-2*margin)/cols;for(int r=0;r<cols;r++)for(int c=0;c<cols;c++){float x=margin+c*cell,y=margin+r*cell;paint.setColor(0xffcda99c);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.7f);if(grid!=3)g.drawRect(x,y,x+cell,y+cell,paint);if(grid==0||grid==1){paint.setColor(0xffddc6bb);paint.setStrokeWidth(1.2f);paint.setPathEffect(new DashPathEffect(new float[]{8,7},0));g.drawLine(x+cell/2,y,x+cell/2,y+cell,paint);g.drawLine(x,y+cell/2,x+cell,y+cell/2,paint);if(grid==0){g.drawLine(x,y,x+cell,y+cell,paint);g.drawLine(x+cell,y,x,y+cell,paint);}paint.setPathEffect(null);}if(book.kind.equals("text")&&referenceVisible&&(mode!=1||c%2==0)){int idx=page*capacity()+(r*cols+c)/(mode==1?2:1);if(idx<book.chars.length){paint.setStyle(Paint.Style.FILL);paint.setColor(INK);paint.setAlpha(mode==1?235:Math.round(255*opacity/100f));paint.setTypeface(practiceFont);paint.setTextSize(cell*.72f);paint.setTextAlign(Paint.Align.CENTER);String ch=new String(Character.toChars(book.chars[idx]));Paint.FontMetrics fm=paint.getFontMetrics();g.drawText(ch,x+cell/2,y+cell/2-(fm.ascent+fm.descent)/2,paint);paint.setAlpha(255);}}}invalidate();}
         void rebuildInk(){ink.eraseColor(Color.TRANSPARENT);for(Stroke stroke:strokes)drawStroke(ic,stroke);if(active!=null&&active.erase)drawStroke(ic,active);invalidate();}
-        void drawStroke(Canvas target,Stroke stroke){if(stroke.clearRect!=null){paint.reset();paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));float[] r=stroke.clearRect;target.drawRect(r[0],r[1],r[2],r[3],paint);paint.setXfermode(null);return;}if(stroke.points.isEmpty())return;segment(target,stroke,null,stroke.points.get(0));for(int i=1;i<stroke.points.size();i++)segment(target,stroke,stroke.points.get(i-1),stroke.points.get(i));}
+        void drawStroke(Canvas target,Stroke stroke){if(stroke.clearRect!=null){paint.reset();paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));float[] r=stroke.clearRect;target.drawRect(r[0],r[1],r[2],r[3],paint);paint.setXfermode(null);return;}if(stroke.points.isEmpty())return;if(stroke.renderer>=1&&!stroke.erase){replayPath.rewind();Pt previous=null;int chunk=0;for(Pt point:stroke.points){if(chunk==32){drawOutline(target,stroke,replayPath);replayPath.rewind();chunk=0;}appendOutline(replayPath,stroke,previous,point);previous=point;chunk++;}drawOutline(target,stroke,replayPath);return;}segment(target,stroke,null,stroke.points.get(0));for(int i=1;i<stroke.points.size();i++)segment(target,stroke,stroke.points.get(i-1),stroke.points.get(i));}
+        void resetLive(){liveChunkCount=0;liveChunkPoints=0;}
+        void appendLive(Stroke stroke,Pt previous,Pt point){
+            if(liveChunkCount==0||liveChunkPoints==32){
+                if(liveChunks.size()==liveChunkCount)liveChunks.add(new Path());
+                liveChunks.get(liveChunkCount++).rewind();liveChunkPoints=0;
+            }
+            appendOutline(liveChunks.get(liveChunkCount-1),stroke,previous,point);liveChunkPoints++;
+        }
+        void drawLive(Canvas target,Stroke stroke){
+            paint.reset();paint.setAntiAlias(true);paint.setStyle(Paint.Style.FILL);paint.setColor(stroke.color);
+            for(int i=0;i<liveChunkCount;i++)target.drawPath(liveChunks.get(i),paint);
+        }
+        void appendOutline(Path path,Stroke stroke,Pt a,Pt b){
+            float radius=stroke.width*b.p/2;
+            if(a!=null&&PenInput.quad(a.x,a.y,b.x,b.y,stroke.width*a.p/2,radius,quad)){
+                path.moveTo(quad[0],quad[1]);path.lineTo(quad[2],quad[3]);path.lineTo(quad[4],quad[5]);path.lineTo(quad[6],quad[7]);path.close();
+            }
+            path.addCircle(b.x,b.y,radius,Path.Direction.CW);
+        }
+        void drawOutline(Canvas target,Stroke stroke,Path path){paint.reset();paint.setAntiAlias(true);paint.setStyle(Paint.Style.FILL);paint.setColor(stroke.color);target.drawPath(path,paint);}
         void segment(Canvas target,Stroke stroke,Pt a,Pt b){paint.reset();paint.setAntiAlias(true);paint.setColor(stroke.color);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);if(stroke.erase)paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));float w=stroke.width*(stroke.erase?1:b.p);if(a==null){paint.setStyle(Paint.Style.FILL);target.drawCircle(b.x,b.y,w/2,paint);}else{paint.setStrokeWidth(stroke.width*(stroke.erase?1:(a.p+b.p)/2));target.drawLine(a.x,a.y,b.x,b.y,paint);paint.setStyle(Paint.Style.FILL);target.drawCircle(b.x,b.y,w/2,paint);}paint.setXfermode(null);}
         void addPoint(float x,float y,float p){
             if(active==null)return;
-            Pt b=new Pt(clamp(localX(x)),clamp(localY(y)),p);
+            float nx=localX(x),ny=localY(y);if(!Float.isFinite(nx)||!Float.isFinite(ny))return;
+            // Preserve samples outside the paper too. Canvas clipping prevents
+            // border streaks that would result from clamping the coordinates.
+            Pt b=new Pt(nx,ny,p);
             Pt a=active.points.isEmpty()?null:active.points.get(active.points.size()-1);
             if(a!=null&&a.x==b.x&&a.y==b.y&&a.p==b.p)return;
             active.points.add(b);
             // Preserve actual samples: no trajectory smoothing, beautification,
             // invented taper or prediction points are saved.
-            if(active.erase)segment(ic,active,a,b);
+            if(active.erase)segment(ic,active,a,b);else appendLive(active,a,b);
             invalidate();
         }
-        float pval(float p,boolean stylus){return pressure&&stylus?Math.max(.45f,Math.min(1.8f,.55f+p*1.1f)):1;}
+        float pval(float p,boolean stylus){return PenInput.pressure(p,pressure,stylus);}
         boolean stylus(MotionEvent e,int i){int t=e.getToolType(i);return t==MotionEvent.TOOL_TYPE_STYLUS||t==MotionEvent.TOOL_TYPE_ERASER;}
-        void start(MotionEvent e,int i){navigationCell=-1;float x=localX(e.getX(i)),y=localY(e.getY(i));if(x<0||x>N||y<0||y>N)return;pointer=e.getPointerId(i);boolean er=eraser||e.getToolType(i)==MotionEvent.TOOL_TYPE_ERASER||(e.getButtonState()&MotionEvent.BUTTON_STYLUS_PRIMARY)!=0;active=new Stroke(color,er?Math.max(24,width*5):width*2,er);if(stylus(e,i)){requestUnbufferedDispatch(e);penGuardUntil=SystemClock.uptimeMillis()+200;}addPoint(e.getX(i),e.getY(i),pval(e.getPressure(i),stylus(e,i)));}
+        void start(MotionEvent e,int i){navigationCell=-1;float x=localX(e.getX(i)),y=localY(e.getY(i));if(x<0||x>N||y<0||y>N)return;pointer=e.getPointerId(i);activeStylus=stylus(e,i);resetLive();if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(true);boolean er=eraser||e.getToolType(i)==MotionEvent.TOOL_TYPE_ERASER||(e.getButtonState()&MotionEvent.BUTTON_STYLUS_PRIMARY)!=0;active=new Stroke(color,er?Math.max(24,width*5):width*2,er);if(stylus(e,i)){requestUnbufferedDispatch(e);penGuardUntil=SystemClock.uptimeMillis()+200;}addPoint(e.getX(i),e.getY(i),pval(e.getPressure(i),stylus(e,i)));}
         void finishStroke(){
             if(active!=null){
                 if(!active.points.isEmpty()){
-                    if(!active.erase)drawStroke(ic,active);
+                    if(!active.erase)drawLive(ic,active);
                     strokes.add(active);active=null;markDirty();
                 }else active=null;
             }
-            pointer=-1;invalidate();
+            pointer=-1;resetLive();if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(false);invalidate();
         }
-        void cancelStroke(){active=null;pointer=-1;fingers=false;multi=false;rebuildInk();}
+        void cancelStroke(){active=null;pointer=-1;resetLive();if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(false);fingers=false;multi=false;rebuildInk();}
         @Override public boolean onHoverEvent(MotionEvent event){
             if(stylus(event,event.getActionIndex())){
                 penHovering=event.getActionMasked()!=MotionEvent.ACTION_HOVER_EXIT;
@@ -566,11 +602,11 @@ public final class MainActivity extends Activity {
             canvas.drawBitmap(guide,null,drawingBounds,paint);
             canvas.drawBitmap(ink,null,drawingBounds,paint);
             if(active!=null&&!active.erase){
-                // Live pen samples draw directly; the large ink bitmap changes
-                // only at pen-up instead of being rewritten at every sample.
+                // Completed 32-sample chunks stay immutable and cacheable.
+                // Only the short tail changes during live writing.
                 canvas.save();canvas.translate(drawingBounds.left,drawingBounds.top);
                 canvas.scale(drawingBounds.width()/N,drawingBounds.height()/N);
-                canvas.clipRect(0,0,N,N);drawStroke(canvas,active);canvas.restore();
+                canvas.clipRect(0,0,N,N);drawLive(canvas,active);canvas.restore();
             }
             int highlight=selectedCell>=0?selectedCell:navigationCell;
             if(highlight>=0){
@@ -591,8 +627,19 @@ public final class MainActivity extends Activity {
                 return true;
             }
             if(a==MotionEvent.ACTION_CANCEL){cancelStroke();return true;}if(pointer==-1&&penOnly&&!stylus(e,i)&&(penHovering||SystemClock.uptimeMillis()<penGuardUntil)){fingers=false;multi=false;return true;}
-            if(a==MotionEvent.ACTION_DOWN||a==MotionEvent.ACTION_POINTER_DOWN){if(stylus(e,i)||(!penOnly&&a==MotionEvent.ACTION_DOWN)){if(pointer!=-1&&stylus(e,i)){finishStroke();}if(pointer==-1){fingers=false;multi=false;start(e,i);}return true;}if(pointer!=-1)return true;if(penOnly){if(a==MotionEvent.ACTION_DOWN){fingers=true;multi=false;downX=lastX=e.getX(i);downY=lastY=e.getY(i);}else multi=true;scale.onTouchEvent(e);return true;}}
-            if(pointer!=-1){penGuardUntil=SystemClock.uptimeMillis()+200;int pi=e.findPointerIndex(pointer);if(pi>=0&&a==MotionEvent.ACTION_MOVE){for(int h=0;h<e.getHistorySize();h++)addPoint(e.getHistoricalX(pi,h),e.getHistoricalY(pi,h),pval(e.getHistoricalPressure(pi,h),stylus(e,pi)));addPoint(e.getX(pi),e.getY(pi),pval(e.getPressure(pi),stylus(e,pi)));}if((a==MotionEvent.ACTION_UP||a==MotionEvent.ACTION_POINTER_UP)&&e.getPointerId(i)==pointer){if(Build.VERSION.SDK_INT>=33&&(e.getFlags()&MotionEvent.FLAG_CANCELED)!=0){cancelStroke();return true;}addPoint(e.getX(i),e.getY(i),pval(e.getPressure(i),stylus(e,i)));finishStroke();}return true;}
+            if(a==MotionEvent.ACTION_DOWN||a==MotionEvent.ACTION_POINTER_DOWN){if(stylus(e,i)||(!penOnly&&a==MotionEvent.ACTION_DOWN)){if(pointer!=-1&&stylus(e,i)){if(activeStylus)return true;cancelStroke();}if(pointer==-1){fingers=false;multi=false;start(e,i);}return true;}if(pointer!=-1)return true;if(penOnly){if(a==MotionEvent.ACTION_DOWN){fingers=true;multi=false;downX=lastX=e.getX(i);downY=lastY=e.getY(i);}else multi=true;scale.onTouchEvent(e);return true;}}
+            if(pointer!=-1){
+                penGuardUntil=SystemClock.uptimeMillis()+200;int pi=e.findPointerIndex(pointer);
+                boolean ending=(a==MotionEvent.ACTION_UP||a==MotionEvent.ACTION_POINTER_UP)&&e.getPointerId(i)==pointer;
+                if(ending&&Build.VERSION.SDK_INT>=33&&(e.getFlags()&MotionEvent.FLAG_CANCELED)!=0){cancelStroke();return true;}
+                if(pi>=0&&(a==MotionEvent.ACTION_MOVE||ending)){
+                    for(int h=0;h<e.getHistorySize();h++)addPoint(e.getHistoricalX(pi,h),e.getHistoricalY(pi,h),pval(e.getHistoricalPressure(pi,h),stylus(e,pi)));
+                    float value=pval(e.getPressure(pi),stylus(e,pi));
+                    if(ending&&active!=null&&!active.points.isEmpty())value=PenInput.releasePressure(e.getPressure(pi),active.points.get(active.points.size()-1).p,pressure,stylus(e,pi));
+                    addPoint(e.getX(pi),e.getY(pi),value);
+                }
+                if(ending)finishStroke();return true;
+            }
             if(fingers&&penOnly){scale.onTouchEvent(e);if(a==MotionEvent.ACTION_MOVE&&e.getPointerCount()==1&&zoom>1&&!multi){panX+=e.getX()-lastX;panY+=e.getY()-lastY;lastX=e.getX();lastY=e.getY();clampPan();invalidate();}if(a==MotionEvent.ACTION_UP){float dx=e.getX()-downX,dy=e.getY()-downY;if(!multi&&zoom<=1.01f&&Math.abs(dx)>dp(60)&&Math.abs(dx)>Math.abs(dy)*1.5f)move(page+(dx<0?1:-1));fingers=false;multi=false;performClick();}return true;}return true;}
         @Override public boolean performClick(){super.performClick();return true;}
     }

@@ -55,18 +55,29 @@ jobs:
         env:
           YIBI_VERSION_CODE: ${{ github.run_number }}
           YIBI_VERSION_NAME: 1.0.${{ github.run_number }}
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+      - name: Build optional emulator APKs
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_emulator_checks }}
+        env:
+          YIBI_VERSION_CODE: ${{ github.run_number }}
+          YIBI_VERSION_NAME: 1.0.${{ github.run_number }}
         run: gradle :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
       - name: Verify signed APK
         run: |
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/app-debug.apk.signing.txt
-          cat app/build/outputs/apk/debug/app-debug.apk.signing.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk > app/build/outputs/apk/release/app-release.apk.signing.txt
+          cat app/build/outputs/apk/release/app-release.apk.signing.txt
           keytool -exportcert -keystore "$YIBI_KEYSTORE_PATH" -storepass android -alias androiddebugkey -file "$RUNNER_TEMP/yibi-signer.der"
           expected=$(sha256sum "$RUNNER_TEMP/yibi-signer.der" | cut -d ' ' -f 1)
-          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' app/build/outputs/apk/debug/app-debug.apk.signing.txt)
+          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' app/build/outputs/apk/release/app-release.apk.signing.txt)
           test "$expected" = "$actual"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk
-          cd app/build/outputs/apk/debug
-          sha256sum app-debug.apk > app-debug.apk.sha256
+          badging=$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk)
+          printf '%s\n' "$badging"
+          if grep -q '^application-debuggable' <<< "$badging"; then
+            echo "::error::The published writing APK must not be debuggable."
+            exit 1
+          fi
+          cd app/build/outputs/apk/release
+          sha256sum app-release.apk > app-release.apk.sha256
       - name: Enable emulator acceleration
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_emulator_checks }}
         run: |
@@ -116,7 +127,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: yibi-android-apk-${{ steps.signing.outputs.mode }}
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
       - name: Publish APK direct download
         env:
@@ -126,7 +137,7 @@ jobs:
           YIBI_SHA: ${{ github.sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/yibi-release"
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/yibi-release/yibi.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/yibi-release/yibi.apk"
           if gh release view "$YIBI_TAG" >/dev/null 2>&1; then
             gh release upload "$YIBI_TAG" "$RUNNER_TEMP/yibi-release/yibi.apk" --clobber
           else
